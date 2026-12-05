@@ -1,0 +1,14 @@
+[Unit]
+Description=WinGo Analytics FastAPI Research & MLOps Service
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/wingo_analytics
+ExecStart=/opt/wingo_analytics/.venv/bin/python -m uvicorn api.server:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

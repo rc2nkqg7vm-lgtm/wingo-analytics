@@ -1,0 +1,54 @@
+# Python & Virtual Environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+
+# Caches & Coverage
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Secrets & Environment Config
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+certs/
+*.pem
+*.crt
+*.key
+*.pfx
+
+# Runtime Data, Databases & Snapshots
+data/*
+!data/.gitignore
+*.duckdb
+*.duckdb.tmp
+*.duckdb.wal
+*.ipc_lock
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.parquet
+
+# Generated Artifacts, Logs, Backups & Checkpoints
+backups/
+logs/
+catboost_info/
+exports/ml_reports/
+models/checkpoints/
+out_exports/
+docs/superpowers/
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db

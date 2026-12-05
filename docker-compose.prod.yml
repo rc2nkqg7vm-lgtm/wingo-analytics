@@ -1,0 +1,57 @@
+# Enterprise Production Docker Compose Configuration
+# Supports GPU acceleration, isolated volumes, resource bounds, and health monitors
+
+version: '3.8'
+
+services:
+  wingo-supervisor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wingo_production_platform
+    restart: always
+    ports:
+      - "8501:8501"  # Apple-Style Streamlit Command Center
+      - "8000:8000"  # FastAPI REST / Prometheus / Health Endpoints
+    volumes:
+      - wingo_data:/app/data
+      - wingo_logs:/app/logs
+      - wingo_backups:/app/backups
+    environment:
+      - PYTHONUNBUFFERED=1
+      - WINGO_ENV=production
+      - DUCKDB_TIMEOUT=8.0
+      - CUDA_VISIBLE_DEVICES=0
+    deploy:
+      resources:
+        limits:
+          cpus: '4.00'
+          memory: 6G
+        reservations:
+          cpus: '1.00'
+          memory: 2G
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "scripts/health_check.py", "--quiet"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "15m"
+        max-file: "5"
+
+volumes:
+  wingo_data:
+    driver: local
+  wingo_logs:
+    driver: local
+  wingo_backups:
+    driver: local

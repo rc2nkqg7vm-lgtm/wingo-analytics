@@ -1,0 +1,5 @@
+# Data directory
+# Raw imports, processed files, and DuckDB database are stored here.
+# Do not commit uploaded histories or databases to version control.
+*
+!.gitignore

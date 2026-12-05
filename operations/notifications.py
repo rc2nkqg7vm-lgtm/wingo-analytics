@@ -1,0 +1,128 @@
+"""Alerting & Notification Engine with Deduplication, Cooldowns, Escalation & Acknowledgments."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+import ssl
+import threading
+import time
+from typing import Any, Callable, Optional
+import urllib.request
+import uuid
+
+import pandas as pd
+
+from database.connection import get_db_path, scoped_connection
+from database.schema import initialize_schema
+
+logger = logging.getLogger(__name__)
+
+
+class NotificationManager:
+    """Dispatches deduplicated alerts to DuckDB in-app history and optional HTTPS webhooks."""
+
+    def __init__(
+        self,
+        db_path: Optional[str | Path] = None,
+        *,
+        cooldown_seconds: float = 120.0,
+        webhook_url: Optional[str] = None,
+    ) -> None:
+        self.db_path = Path(db_path).resolve() if db_path is not None else get_db_path()
+        self.cooldown_seconds = max(1.0, float(cooldown_seconds))
+        self.webhook_url = webhook_url.strip() if webhook_url else None
+        self._lock = threading.RLock()
+        self._dedup_state: dict[str, tuple[float, int]] = {}  # dedup_key -> (last_mono, hit_count)
+        self._callbacks: list[Callable[[dict[str, Any]], None]] = []
+
+    def add_callback(self, fn: Callable[[dict[str, Any]], None]) -> None:
+        with self._lock:
+            self._callbacks.append(fn)
+
+    def emit_alert(
+        self,
+        *,
+        severity: str,  # "info" | "warning" | "critical"
+        category: str,
+        title: str,
+        message: str,
+        dedup_key: Optional[str] = None,
+    ) -> dict[str, Any]:
+        dkey = dedup_key or f"{category}:{title}"
+        now_m = time.monotonic()
+        with self._lock:
+            prev_mono, prev_hits = self._dedup_state.get(dkey, (0.0, 0))
+            if prev_hits > 0 and (now_m - prev_mono) < self.cooldown_seconds:
+                return {"suppressed": True, "dedup_key": dkey, "cooldown_seconds": self.cooldown_seconds}
+            hits = prev_hits + 1
+            self._dedup_state[dkey] = (now_m, hits)
+            escalation = 1 if hits == 1 else (2 if hits < 4 else 3)
+
+        aid = f"alt_{uuid.uuid4().hex[:10]}"
+        with scoped_connection(self.db_path, read_only=False, timeout=8.0) as conn:
+            initialize_schema(conn)
+            conn.execute(
+                """
+                INSERT INTO alert_history (alert_id, severity, category, title, message, dedup_key, escalation_level)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [aid, severity, category, title[:200], message[:1000], dkey, escalation],
+            )
+
+        payload = {
+            "alert_id": aid,
+            "severity": severity,
+            "category": category,
+            "title": title,
+            "message": message,
+            "dedup_key": dkey,
+            "escalation_level": escalation,
+            "suppressed": False,
+        }
+        for cb in list(self._callbacks):
+            try:
+                cb(payload)
+            except Exception:
+                pass
+        if self.webhook_url and self.webhook_url.startswith(("https://", "http://localhost")):
+            self._send_webhook(payload)
+        return payload
+
+    def _send_webhook(self, payload: dict[str, Any]) -> None:
+        try:
+            body = json.dumps(payload, default=str).encode("utf-8")
+            req = urllib.request.Request(
+                str(self.webhook_url),
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=4.0, context=ssl.create_default_context()):
+                pass
+        except Exception as exc:
+            logger.warning("Alert webhook delivery notice: %s", exc)
+
+    def acknowledge_alert(self, alert_id: str, *, actor: str = "operator") -> bool:
+        if not self.db_path.exists():
+            return False
+        with scoped_connection(self.db_path, read_only=False, timeout=5.0) as conn:
+            row = conn.execute("SELECT alert_id FROM alert_history WHERE alert_id = ?", [alert_id]).fetchone()
+            if not row:
+                return False
+            conn.execute(
+                "UPDATE alert_history SET acknowledged = TRUE, acknowledged_by = ?, acknowledged_at = current_timestamp WHERE alert_id = ?",
+                [actor, alert_id],
+            )
+            return True
+
+    def list_alerts(self, *, unacknowledged_only: bool = False, limit: int = 50) -> pd.DataFrame:
+        if not self.db_path.exists():
+            return pd.DataFrame()
+        where = " WHERE acknowledged = FALSE" if unacknowledged_only else ""
+        with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
+            return conn.execute(
+                f"SELECT * FROM alert_history{where} ORDER BY created_at DESC LIMIT ?",
+                [max(1, int(limit))],
+            ).fetchdf()
