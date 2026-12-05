@@ -32,8 +32,15 @@ jobs:
           ruff check .
 
       - name: Run full pytest verification suite
+        env:
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          NUMEXPR_NUM_THREADS: "1"
+          KMP_DUPLICATE_LIB_OK: "TRUE"
+          PYTHONFAULTHANDLER: "1"
         run: |
-          pytest tests -q --tb=short
+          pytest tests -v --tb=short
 
       - name: Docker image build check
         if: github.event_name == 'push'

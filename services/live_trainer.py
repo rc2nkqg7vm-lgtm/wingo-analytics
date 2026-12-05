@@ -7,6 +7,7 @@ new rounds on RTX CUDA + Multi-Parameter Markov, and publishes zero-lag atomic f
 
 from __future__ import annotations
 
+import atexit
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
@@ -14,6 +15,7 @@ import os
 import threading
 import time
 from typing import Any, Optional
+import weakref
 
 import pandas as pd
 import psutil
@@ -110,6 +112,8 @@ class ContinuousLiveTrainer:
         if getattr(self._engine, "last_trained_period", None):
             self._last_seen_period = str(self._engine.last_trained_period)
         self._fetcher = WinGoDataFetcher(mode="yaarwin", yaarwin_type_id=30, db_path=self.db_path)
+        with _TRAINER_LOCK:
+            _ACTIVE_TRAINERS.add(self)
 
     def _read_markov_params_from_db(self) -> dict[str, Any]:
         try:
@@ -628,7 +632,8 @@ class ContinuousLiveTrainer:
 
 
 _TRAINER_SINGLETONS: dict[str, ContinuousLiveTrainer] = {}
-_TRAINER_LOCK = threading.Lock()
+_ACTIVE_TRAINERS: "weakref.WeakSet[ContinuousLiveTrainer]" = weakref.WeakSet()
+_TRAINER_LOCK = threading.RLock()
 
 
 def get_live_trainer(db_path: Optional[str | Path] = None) -> ContinuousLiveTrainer:
@@ -647,3 +652,16 @@ def get_live_trainer(db_path: Optional[str | Path] = None) -> ContinuousLiveTrai
             inst = ContinuousLiveTrainer(db_path=resolved)
             _TRAINER_SINGLETONS[key] = inst
         return inst
+
+
+def _stop_all_trainers_atexit() -> None:
+    with _TRAINER_LOCK:
+        trainers = list({*_TRAINER_SINGLETONS.values(), *_ACTIVE_TRAINERS})
+    for tr in trainers:
+        try:
+            tr.stop()
+        except Exception:
+            pass
+
+
+atexit.register(_stop_all_trainers_atexit)

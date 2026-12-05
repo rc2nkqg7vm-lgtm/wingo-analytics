@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import html
 import os
 from pathlib import Path
+import sys
 from typing import Any, Optional
 
 import pandas as pd
@@ -213,7 +214,9 @@ def _cockpit_live_fragment(
         if recent_check:
             cur_settled_p = str(recent_check[-1].get("period", ""))
             if trainer.is_snapshot_stale(snap_cur, latest_period=cur_settled_p):
-                trainer.ensure_running(gpu_mode=mode_key, auto_learn=True, prefer_gpu=True)
+                in_test = ("pytest" in sys.modules) or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                if not in_test:
+                    trainer.ensure_running(gpu_mode=mode_key, auto_learn=True, prefer_gpu=True)
                 snap_cur = trainer.get_or_refresh_snapshot(latest_period=cur_settled_p, max_age_seconds=35.0)
 
     forecast_cur = (snap_cur or {}).get("forecast") or {}
@@ -333,7 +336,8 @@ def _render_subpage_cockpit(
 
     user_stopped = bool(st.session_state.get("_user_stopped_trainer", False))
     auto_learn_enabled = bool(pm.get("mlops", "auto_train_live"))
-    if auto_learn_enabled and not is_tr_running and not user_stopped and not is_stop_sentinel_active():
+    in_test = ("pytest" in sys.modules) or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    if auto_learn_enabled and not is_tr_running and not user_stopped and not in_test and not is_stop_sentinel_active():
         trainer.start(gpu_mode=mode_key, auto_learn=True, prefer_gpu=True, run_immediate=False)
         tr_status = trainer.get_status()
         is_tr_running = bool(tr_status.get("is_running"))

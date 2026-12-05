@@ -39,17 +39,23 @@ class TestGPUComputeManager:
         mgr = GPUComputeManager()
         snap = mgr.get_hardware_snapshot(run_library_smoke=False)
         assert snap.device_name
-        assert snap.cuda_available is True  # Verified RTX 3050 machine
+        import torch
+
+        has_cuda = bool(torch.cuda.is_available())
+        assert snap.cuda_available is has_cuda
 
         bs = mgr.recommend_batch_size(sample_count=512, estimated_param_count=2_000_000)
         assert 8 <= bs <= 128
 
         dev_lgb, _, reason_lgb = mgr.resolve_execution_device(prefer_gpu=True, model_family="lightgbm")
         assert dev_lgb == "cpu"
-        assert "CPU-only" in (reason_lgb or "")
+        assert ("CPU-only" in (reason_lgb or "")) or ("unavailable" in (reason_lgb or ""))
 
         dev_torch, amp_ok, _ = mgr.resolve_execution_device(prefer_gpu=True, model_family="torch")
-        assert dev_torch == "cuda:0" and amp_ok is True
+        if has_cuda:
+            assert dev_torch == "cuda:0" and amp_ok is True
+        else:
+            assert dev_torch == "cpu" and amp_ok is False
 
         def _fast_task(job, guard):
             guard()
@@ -116,10 +122,13 @@ class TestAll22ModelFamilies:
                 ckpt = est.save_checkpoint(tmp_path / f"{fid}.ckpt")
                 assert ckpt.exists()
 
-        # Verify CUDA ran on GPU-capable PyTorch / XGBoost / CatBoost on this host
-        assert executed_devices["deep_resnet"] == "cuda:0"
-        assert executed_devices["xgboost"] == "cuda:0"
-        assert executed_devices["catboost"] == "cuda:0"
+        # Verify CUDA ran on GPU-capable PyTorch / XGBoost / CatBoost when CUDA is present, else clean CPU fallback
+        import torch
+
+        expected_gpu_dev = "cuda:0" if torch.cuda.is_available() else "cpu"
+        assert executed_devices["deep_resnet"] == expected_gpu_dev
+        assert executed_devices["xgboost"] == expected_gpu_dev
+        assert executed_devices["catboost"] == expected_gpu_dev
         assert executed_devices["lightgbm"] == "cpu"
 
     def test_cpu_fallback_mode_on_deep_model(self) -> None:

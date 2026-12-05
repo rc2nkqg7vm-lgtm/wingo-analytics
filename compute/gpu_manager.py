@@ -11,6 +11,7 @@ Provides:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import atexit
 from datetime import datetime, timezone
 import heapq
 from pathlib import Path
@@ -505,6 +506,18 @@ def get_gpu_compute_manager() -> GPUComputeManager:
         if _MANAGER_SINGLETON is None:
             _MANAGER_SINGLETON = GPUComputeManager()
         return _MANAGER_SINGLETON
+
+
+def _shutdown_global_manager_atexit() -> None:
+    mgr = _MANAGER_SINGLETON
+    if mgr is not None:
+        try:
+            mgr.shutdown()
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_global_manager_atexit)
 
 
 def safe_cuda_cleanup() -> dict[str, Any]:

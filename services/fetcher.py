@@ -13,6 +13,7 @@ Restores and hardens V1 ``WinGoDataFetcher`` capabilities:
 
 from __future__ import annotations
 
+import atexit
 from collections import deque
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -1276,3 +1277,16 @@ def get_fetcher(**kwargs: Any) -> WinGoDataFetcher:
         if req_db is None or _GLOBAL_FETCHER is None:
             _GLOBAL_FETCHER = inst
         return inst
+
+
+def _stop_all_fetchers_atexit() -> None:
+    with _GLOBAL_FETCHER_LOCK:
+        fetchers = list(_FETCHERS_BY_DB.values())
+    for ft in fetchers:
+        try:
+            ft.stop()
+        except Exception:
+            pass
+
+
+atexit.register(_stop_all_fetchers_atexit)
