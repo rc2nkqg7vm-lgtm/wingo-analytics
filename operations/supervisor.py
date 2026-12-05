@@ -545,7 +545,7 @@ def main() -> int:
         return 0
 
     if args.check:
-        sup = WinGoSupervisor(include_ui=include_api, include_api=include_api, include_poller=include_poller)
+        sup = WinGoSupervisor(include_ui=True, include_api=include_api, include_poller=include_poller)
         sup.check_all()
         print(json.dumps(sup.get_status(), indent=2))
         return 0

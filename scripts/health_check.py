@@ -369,11 +369,14 @@ def format_cli_report(report: dict[str, Any]) -> str:
         if report.get("is_preflight")
         else "WinGo Live AI & GPU Health Diagnostic"
     )
-    ts_header = (
-        report["timestamp_ist"]
-        if str(report["timezone"]) in str(report["timestamp_ist"])
-        else f"{report['timestamp_ist']} {report['timezone']}"
-    )
+    raw_ts = str(report.get("timestamp_ist") or "").strip()
+    tz_label = str(report.get("timezone") or "").strip()
+    if tz_label and tz_label in raw_ts:
+        ts_header = raw_ts
+    elif raw_ts.endswith(" IST") and tz_label.startswith("IST "):
+        ts_header = f"{raw_ts[:-4]} {tz_label}"
+    else:
+        ts_header = f"{raw_ts} {tz_label}".strip()
     lines.append("========================================================================")
     lines.append(f"  {title}  [{ts_header}]")
     lines.append("========================================================================")

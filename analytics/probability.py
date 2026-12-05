@@ -53,7 +53,7 @@ def entropy_analysis(frame: pd.DataFrame) -> dict[str, Any]:
     Returns dict with keys:
     observed_entropy, max_entropy, entropy_ratio, interpretation.
     """
-    if frame.empty or "number" not in frame.columns:
+    if frame is None or frame.empty or "number" not in frame.columns:
         return {
             "observed_entropy": None,
             "max_entropy": math.log2(10),

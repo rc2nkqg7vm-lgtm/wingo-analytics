@@ -41,7 +41,7 @@
 | `POST` | `/api/v1/ingestion/sync-now` | Operator | Execute single synchronous ingestion tick |
 | `GET` | `/api/v1/records` | Viewer | Query verified historical records with `channel_id`, window (`1h`/`6h`/`12h`/`24h`/`7d`/`30d`/`all`/`custom`), `start_iso`, `end_iso`, `limit` |
 | `GET` | `/api/v1/analysis/statistical` | Viewer | Retrospective randomness audit (chi-square uniformity, binomial balance, runs test, Shannon entropy) |
-| `GET` | `/api/v1/models/families` | Viewer | List all 22 registered ML/DL/Markov model family specifications & hardware capabilities |
+| `GET` | `/api/v1/models/families` | Viewer | List all 24 registered ML/DL/Markov model family specifications & hardware capabilities |
 | `GET` | `/api/v1/models` | Viewer | Query persisted artifacts from DuckDB `model_registry` |
 | `POST` | `/api/v1/models/benchmark` | Operator | Execute purged chronological holdout benchmark across selected families + record to ledger |
 | `GET` | `/api/v1/gpu/status` | Viewer | RTX CUDA / NVML hardware telemetry & priority job queue snapshot |

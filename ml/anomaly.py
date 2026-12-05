@@ -36,6 +36,8 @@ class UnsupervisedAnomalyWrapper:
 
     def fit(self, X: np.ndarray, y: Optional[np.ndarray] = None) -> "UnsupervisedAnomalyWrapper":
         X_arr = np.nan_to_num(np.asarray(X, dtype=np.float32), nan=0.0)
+        if len(X_arr) == 0 or X_arr.ndim < 2 or X_arr.shape[1] <= 0:
+            raise ValueError(f"Anomaly model '{self.family_id}' requires non-empty 2D input.")
         if y is not None and len(y) > 0:
             self._pos_prior = float(np.clip(np.mean(y), 0.1, 0.9))
         # Cap one-class SVM to recent 1,200 rows to prevent quadratic memory & CPU stall
