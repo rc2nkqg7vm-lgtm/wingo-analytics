@@ -66,40 +66,38 @@ def test_gpu_device_selection_low_vram_protection() -> None:
 
 
 def test_duckdb_health_check(tmp_path: Path) -> None:
-    from database.connection import get_db_path, scoped_connection
+    from database.connection import scoped_connection
     from database.repository import save_import_batch, save_records
     from database.schema import initialize_schema
     import pandas as pd
 
-    target_db = get_db_path()
-    if not target_db.exists():
-        target_db = tmp_path / "health_test.duckdb"
-        df = pd.DataFrame(
-            [
-                {
-                    "channel_id": "wingo_30s",
-                    "period": "20261116100050001",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "number": 7,
-                    "big_small": "Big",
-                    "colors": "green",
-                }
-            ]
+    target_db = tmp_path / "health_test.duckdb"
+    df = pd.DataFrame(
+        [
+            {
+                "channel_id": "wingo_30s",
+                "period": "20261116100050001",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "number": 7,
+                "big_small": "Big",
+                "colors": "green",
+            }
+        ]
+    )
+    with scoped_connection(target_db) as conn:
+        initialize_schema(conn)
+        save_import_batch(
+            conn,
+            import_id="health_seed",
+            filename="seed.csv",
+            rows_total=1,
+            rows_valid=1,
+            rows_excluded=0,
+            source_type="csv",
+            channel_id="wingo_30s",
+            payload_sha256="0" * 64,
         )
-        with scoped_connection(target_db) as conn:
-            initialize_schema(conn)
-            save_import_batch(
-                conn,
-                import_id="health_seed",
-                filename="seed.csv",
-                rows_total=1,
-                rows_valid=1,
-                rows_excluded=0,
-                source_type="csv",
-                channel_id="wingo_30s",
-                payload_sha256="0" * 64,
-            )
-            save_records(conn, "health_seed", df, channel_id="wingo_30s")
+        save_records(conn, "health_seed", df, channel_id="wingo_30s")
 
     res = check_duckdb(db_path=target_db)
     assert isinstance(res, dict)
