@@ -1,5 +1,6 @@
 import { env, SELF } from "cloudflare:test";
-import { expect, it } from "vite-plus/test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { expect, it, vi } from "vite-plus/test";
 
 async function signHmac(body: string, secret: string, tsSec: number): Promise<string> {
 	const enc = new TextEncoder();
@@ -252,4 +253,197 @@ it("rejects oversized /internal/publish bodies and normalizes FastAPI live forec
 	expect(normalized.horizons[0]?.confidenceVal).toBe(0.64);
 	expect(normalized.stakeDirective).toBe("2u");
 	expect(normalized.hedgeHeadline).toBe("Green (1.5u) + #7 (0.5u)");
+});
+
+it("enforces Firebase JWT auth, viewer watchlist CRUD, operator 403 on admin POST, 400/502/409 error paths", async () => {
+	const workerMod = await import("../src/index.ts");
+	const worker = workerMod.default;
+	const { publicKey, privateKey } = await generateKeyPair("RS256");
+	const jwk = await exportJWK(publicKey);
+	jwk.kid = "test-kid-1";
+	jwk.use = "sig";
+	jwk.alg = "RS256";
+
+	const testEnv = {
+		...env,
+		FIREBASE_PROJECT_ID: "wingo-test-proj",
+		SESSION_COOKIE_SECRET: "unit-test-cookie-secret-999999999",
+		TURNSTILE_SECRET: "unit-test-turnstile-secret",
+		TURNSTILE_HOSTNAMES: "example.com",
+		OWNER_EMAILS: "owner@example.com",
+		OPERATOR_EMAILS: "operator@example.com",
+		OWNER_FIREBASE_UID: "",
+		TEAM_DOMAIN: "",
+		POLICY_AUD: "",
+		ORIGIN_TUNNEL_URL: "https://origin.example.test",
+		ORIGIN_TUNNEL_SECRET: "tun-sec",
+		ORIGIN_ADMIN_TOKEN: "adm-tok",
+	};
+
+	const signFirebaseToken = async (uid: string, email: string) =>
+		new SignJWT({ email, email_verified: true })
+			.setProtectedHeader({ alg: "RS256", kid: "test-kid-1" })
+			.setSubject(uid)
+			.setIssuer("https://securetoken.google.com/wingo-test-proj")
+			.setAudience("wingo-test-proj")
+			.setIssuedAt()
+			.setExpirationTime("5m")
+			.sign(privateKey);
+
+	let originShouldFail = false;
+	const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+		if (url.includes("googleapis.com/service_accounts")) {
+			return new Response(JSON.stringify({ keys: [jwk] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		if (url.includes("challenges.cloudflare.com/turnstile/v0/siteverify")) {
+			const rawBody = typeof init?.body === "string" ? init.body : init?.body?.toString() ?? "";
+			const tok = new URLSearchParams(rawBody).get("response") ?? "";
+			const action = tok === "wl-ok" ? "watchlist" : "login";
+			return new Response(JSON.stringify({ success: true, action, hostname: "example.com" }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		if (url.startsWith("https://origin.example.test/")) {
+			if (originShouldFail) {
+				throw new TypeError("fetch failed");
+			}
+			return new Response(JSON.stringify({ ok: true, upstream: url }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		throw new Error(`Unexpected external fetch in test: ${url}`);
+	});
+
+	try {
+		const loginWith = async (uid: string, email: string) => {
+			const idToken = await signFirebaseToken(uid, email);
+			const res = await worker.fetch(
+				new Request("https://example.com/api/auth/session", {
+					method: "POST",
+					headers: {
+						Origin: "https://example.com",
+						"Content-Type": "application/json",
+						"CF-Connecting-IP": "203.0.113.10",
+					},
+					body: JSON.stringify({ idToken, turnstileToken: "login-ok" }),
+				}),
+				testEnv as typeof env,
+			);
+			expect(res.status).toBe(200);
+			const setCookie = res.headers.get("Set-Cookie") ?? "";
+			expect(setCookie).toContain("HttpOnly");
+			return setCookie.split(";")[0] ?? "";
+		};
+
+		// 1. Viewer session -> watchlist CRUD + denied from admin GET
+		const viewerCookie = await loginWith("uid-viewer-1", "viewer@example.com");
+		const wlSave = await worker.fetch(
+			new Request("https://example.com/api/watchlist", {
+				method: "POST",
+				headers: {
+					Origin: "https://example.com",
+					Cookie: viewerCookie,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({ items: ["big", "7"], turnstileToken: "wl-ok" }),
+			}),
+			testEnv as typeof env,
+		);
+		expect(wlSave.status).toBe(200);
+		const wlGet = await worker.fetch(
+			new Request("https://example.com/api/watchlist", { headers: { Cookie: viewerCookie } }),
+			testEnv as typeof env,
+		);
+		expect(wlGet.status).toBe(200);
+		const wlJson = (await wlGet.json()) as { items?: string[] };
+		expect(wlJson.items?.length).toBeGreaterThan(0);
+
+		const wlDel = await worker.fetch(
+			new Request("https://example.com/api/watchlist", {
+				method: "DELETE",
+				headers: { Origin: "https://example.com", Cookie: viewerCookie },
+			}),
+			testEnv as typeof env,
+		);
+		expect(wlDel.status).toBe(200);
+
+		const viewerAdmin = await worker.fetch(
+			new Request("https://example.com/api/admin/overview", { headers: { Cookie: viewerCookie } }),
+			testEnv as typeof env,
+		);
+		expect(viewerAdmin.status).toBe(403);
+
+		// 2. Operator session -> GET overview allowed, POST adminOnly parameters forbidden (403)
+		const opCookie = await loginWith("uid-op-1", "operator@example.com");
+		const opGet = await worker.fetch(
+			new Request("https://example.com/api/admin/overview", { headers: { Cookie: opCookie } }),
+			testEnv as typeof env,
+		);
+		expect(opGet.status).toBe(200);
+
+		const opPostParam = await worker.fetch(
+			new Request("https://example.com/api/admin/parameters", {
+				method: "POST",
+				headers: { Origin: "https://example.com", Cookie: opCookie, "Content-Type": "application/json" },
+				body: JSON.stringify({ updates: { model_tier: "default" } }),
+			}),
+			testEnv as typeof env,
+		);
+		expect(opPostParam.status).toBe(403);
+
+		// 3. Owner session -> POST parameters allowed, bad research window -> 400, unreachable origin -> 502
+		const ownerCookie = await loginWith("uid-owner-1", "owner@example.com");
+		const ownerPostParam = await worker.fetch(
+			new Request("https://example.com/api/admin/parameters", {
+				method: "POST",
+				headers: { Origin: "https://example.com", Cookie: ownerCookie, "Content-Type": "application/json" },
+				body: JSON.stringify({ updates: { model_tier: "default" } }),
+			}),
+			testEnv as typeof env,
+		);
+		expect(ownerPostParam.status).toBe(200);
+
+		const badWin = await worker.fetch(
+			new Request("https://example.com/api/admin/research?window=invalid", {
+				headers: { Cookie: ownerCookie },
+			}),
+			testEnv as typeof env,
+		);
+		expect(badWin.status).toBe(400);
+
+		originShouldFail = true;
+		const downOrigin = await worker.fetch(
+			new Request("https://example.com/api/admin/overview", { headers: { Cookie: ownerCookie } }),
+			testEnv as typeof env,
+		);
+		expect(downOrigin.status).toBe(502);
+
+		// 4. Stale /internal/publish timestamp -> 409
+		const secret = env.EDGE_HMAC_SECRET || "dev-hmac-secret-replace-in-prod";
+		const nowTs = Math.floor(Date.now() / 1000);
+		const snapBody = JSON.stringify({ schema_version: 1, clock: { period: "1" }, recent_draws: [] });
+		const freshSig = await signHmac(snapBody, secret, nowTs);
+		const freshPub = await SELF.fetch("https://example.com/internal/publish", {
+			method: "POST",
+			body: snapBody,
+			headers: { "X-WinGo-Signature": freshSig },
+		});
+		expect(freshPub.status).toBe(200);
+
+		const staleSig = await signHmac(snapBody, secret, nowTs - 10);
+		const stalePub = await SELF.fetch("https://example.com/internal/publish", {
+			method: "POST",
+			body: snapBody,
+			headers: { "X-WinGo-Signature": staleSig },
+		});
+		expect(stalePub.status).toBe(409);
+	} finally {
+		fetchSpy.mockRestore();
+	}
 });

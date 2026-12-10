@@ -6,6 +6,7 @@ from pathlib import Path
 import statistics
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from analytics.probability import entropy_analysis
@@ -25,6 +26,7 @@ def _pct(values: list[float], q: float) -> float:
     return ordered[idx]
 
 
+@pytest.mark.benchmark
 def test_pipeline_and_api_latency_budgets(tmp_path: Path) -> None:
     """Measure real normalization, persistence, analysis, propagation, and API p50/p95 latencies."""
     raw_500 = make_synthetic_history(n=500, seed=11, channel_id="synthetic_rng")

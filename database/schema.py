@@ -316,6 +316,11 @@ def _migrate_legacy_tables(conn: duckdb.DuckDBPyConnection) -> None:
                 if has_telemetry
                 else "CAST(NULL AS TIMESTAMP)"
             )
+            big_small_expr = (
+                "r.big_small"
+                if "big_small" in rec_cols
+                else "CASE WHEN r.number >= 5 THEN 'Big' ELSE 'Small' END"
+            )
             color_expr = (
                 "r.colors"
                 if "colors" in rec_cols
@@ -347,7 +352,7 @@ def _migrate_legacy_tables(conn: duckdb.DuckDBPyConnection) -> None:
                         r.period,
                         {evt_expr} AS event_time_utc,
                         r.number,
-                        r.big_small,
+                        {big_small_expr} AS big_small,
                         {color_expr} AS colors,
                         {imp_id_expr} AS import_id,
                         {imp_at_expr} AS imported_at

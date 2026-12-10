@@ -42,6 +42,11 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "slow: heavy ML/DL training suites",
+    "ui: Streamlit AppTest end-to-end UI tests",
+    "benchmark: wall-clock latency budget tests",
+]
 
 [tool.ruff]
 target-version = "py312"

@@ -16,9 +16,10 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from database.connection import scoped_connection
-from database.repository import load_records_decoupled, save_import_batch, save_records
+from database.repository import save_import_batch, save_records
 from database.schema import initialize_schema
 from services.alert_dispatcher import AlertDispatcher, SniperAlertPayload
 from services.live_trainer import ContinuousLiveTrainer
@@ -59,12 +60,10 @@ def _seed_temp_db(db_path: Path, n: int = 300) -> pd.DataFrame:
     return df
 
 
+@pytest.mark.benchmark
 def test_zero_lag_live_prediction_and_telegram_timing(tmp_path: Path):
-    df = load_records_decoupled("all")
-    db_path = None
-    if df is None or df.empty:
-        db_path = tmp_path / "zero_lag_test.duckdb"
-        df = _seed_temp_db(db_path, n=300)
+    db_path = tmp_path / "zero_lag_test.duckdb"
+    df = _seed_temp_db(db_path, n=300)
 
     trainer = ContinuousLiveTrainer(db_path=db_path)
     # Pre-warm

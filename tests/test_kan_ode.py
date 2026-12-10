@@ -10,6 +10,7 @@ from ml.kan_ode import (
 
 def test_chebyshev_kan_layer_forward_and_backward():
     """Verify Chebyshev KAN layer forward output shape and gradient propagation."""
+    torch.manual_seed(42)
     batch_size = 8
     in_features = 16
     out_features = 32
@@ -30,6 +31,7 @@ def test_chebyshev_kan_layer_forward_and_backward():
 
 def test_neural_ode_block_rk4_integration():
     """Verify Neural ODE block Runge-Kutta 4 state integration."""
+    torch.manual_seed(43)
     batch_size = 4
     hidden_dim = 16
 
@@ -49,6 +51,7 @@ def test_neural_ode_block_rk4_integration():
 
 def test_kan_ode_multitask_model_e2e():
     """Verify end-to-end KAN-ODE model forward and loss computation."""
+    torch.manual_seed(44)
     batch_size = 4
     seq_len = 10
     in_dim = 12

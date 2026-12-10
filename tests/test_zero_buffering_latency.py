@@ -1,9 +1,13 @@
 import json
 import time
 from pathlib import Path
+
+import pytest
+
 from database.repository import DrawRingBuffer
 from services.live_trainer import load_live_forecast_snapshot
 
+@pytest.mark.benchmark
 def test_draw_ring_buffer_latency():
     ring = DrawRingBuffer(maxlen=500)
     # Populate with 500 mock draws
@@ -30,18 +34,16 @@ def test_draw_ring_buffer_latency():
     assert avg_latency_ms < 2.0, f"Ring buffer conversion too slow: {avg_latency_ms:.3f} ms (expected < 2ms)"
 
 def test_snapshot_read_latency(tmp_path: Path):
-    ckpt_path = Path("models/checkpoints/live_forecast_latest.json")
-    if not ckpt_path.exists():
-        ckpt_path = tmp_path / "live_forecast_latest.json"
-        ckpt_path.write_text(
-            json.dumps(
-                {
-                    "generated_at_ist": "2026-12-05 12:00:00 IST (UTC+05:30)",
-                    "predictions": [{"horizon": 1, "period": "20261205100050001", "predicted_size": "Big"}],
-                }
-            ),
-            encoding="utf-8",
-        )
+    ckpt_path = tmp_path / "live_forecast_latest.json"
+    ckpt_path.write_text(
+        json.dumps(
+            {
+                "generated_at_ist": "2026-12-05 12:00:00 IST (UTC+05:30)",
+                "predictions": [{"horizon": 1, "period": "20261205100050001", "predicted_size": "Big"}],
+            }
+        ),
+        encoding="utf-8",
+    )
 
     t0 = time.perf_counter()
     for _ in range(10):

@@ -41,7 +41,8 @@ def test_vietoris_rips_filtration_on_cluster_points():
 
 def test_extract_topological_features_vector():
     """Verify topological feature extraction yields normalized, finite metrics."""
-    series = np.random.uniform(0, 9, size=60)
+    rng = np.random.default_rng(42)
+    series = rng.uniform(0, 9, size=60)
     features = extract_topological_features(series, dim=3, delay=1)
 
     expected_keys = [
@@ -60,8 +61,9 @@ def test_extract_topological_features_vector():
 
 def test_topological_feature_engine_sliding_window():
     """Verify TopologicalFeatureEngine processes rolling series efficiently without memory leaks."""
+    rng = np.random.default_rng(43)
     engine = TopologicalFeatureEngine(dim=3, delay=2, max_points=50)
-    series = np.random.randint(0, 10, size=100).astype(float)
+    series = rng.integers(0, 10, size=100).astype(float)
 
     feat_vector = engine.compute_feature_vector(series)
     assert isinstance(feat_vector, list)

@@ -22,6 +22,7 @@ def test_home_subpages_contract():
     assert "strategy" in HOME_SUBPAGES
 
 
+@pytest.mark.ui
 def test_app_navigates_all_home_linked_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_path = tmp_path / "modular_home.duckdb"
     raw = make_synthetic_history(n=120, seed=17, channel_id="synthetic_rng")

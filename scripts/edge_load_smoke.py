@@ -48,7 +48,7 @@ async def run_smoke(base_url: str, requests: int = 12, concurrency: int = 4) -> 
         f"p50_ms={p50:.1f} p95_ms={p95:.1f} correlation_headers={corr_present}/{requests}"
     )
     ok_200 = status_counts.get(200, 0)
-    return 0 if ok_200 > 0 and corr_present == requests else 1
+    return 0 if ok_200 == requests and corr_present == requests else 1
 
 
 def main() -> int:

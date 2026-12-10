@@ -1,5 +1,7 @@
 """Unit tests for CUDA Graph acceleration and Shared Memory Ring Buffer IPC."""
 
+import uuid
+
 import torch
 import torch.nn as nn
 from compute.cuda_graphs import CUDAGraphManager
@@ -8,6 +10,7 @@ from compute.shm_ring_buffer import SharedMemoryRingBuffer
 
 def test_cuda_graph_manager_forward_parity():
     """Verify CUDAGraphManager outputs match standard eager forward pass."""
+    torch.manual_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = nn.Sequential(
         nn.Linear(16, 32),
@@ -32,7 +35,7 @@ def test_cuda_graph_manager_forward_parity():
 
 def test_shared_memory_ring_buffer_fifo_operations():
     """Verify shared memory ring buffer FIFO write, read, and wraparound."""
-    shm_name = "test_wingo_shm_ring_buffer_01"
+    shm_name = f"test_wingo_shm_{uuid.uuid4().hex[:12]}"
     capacity = 10
     item_size = 32  # 32 bytes per message
 

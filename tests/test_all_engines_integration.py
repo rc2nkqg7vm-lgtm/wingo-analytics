@@ -13,6 +13,7 @@ from ml.live_predictor import LivePredictionEngine
 
 def test_all_five_quant_engines_integrated():
     """Verify concurrent execution of all 5 quant architectures."""
+    torch.manual_seed(42)
     # 1. PRNG Cryptanalysis
     numbers = [5, 2, 8, 1, 9, 0, 4, 7, 3, 6] * 10
     prng_engine = PRNGCipherEngine()

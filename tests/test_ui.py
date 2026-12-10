@@ -92,6 +92,7 @@ def isolated_ui_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return db_path
 
 
+@pytest.mark.ui
 def test_app_renders_all_redesigned_views_and_research_tabs(isolated_ui_db: Path) -> None:
     app_file = Path(__file__).resolve().parents[1] / "app.py"
     at = AppTest.from_file(str(app_file), default_timeout=45)
@@ -118,7 +119,18 @@ def test_app_renders_all_redesigned_views_and_research_tabs(isolated_ui_db: Path
         at.radio(key="research_tab_radio").set_value(tab_label).run()
         assert not at.exception, f"Research tab '{tab_label}' raised exception: {at.exception}"
 
+    # Verify time_window_select switches active UI scope cleanly without throwing
+    win_boxes = [sb for sb in at.selectbox if sb.key == "time_window_select"]
+    if win_boxes and "1h" in win_boxes[0].options and "all" in win_boxes[0].options:
+        at.selectbox(key="time_window_select").set_value("all").run()
+        all_md = " ".join(m.value for m in at.markdown)
+        at.selectbox(key="time_window_select").set_value("1h").run()
+        assert not at.exception
+        h1_md = " ".join(m.value for m in at.markdown)
+        assert all_md or h1_md
 
+
+@pytest.mark.ui
 def test_live_only_dataset_vault_delete_lock_and_upload_mode_render(isolated_ui_db: Path) -> None:
     app_file = Path(__file__).resolve().parents[1] / "app.py"
     at = AppTest.from_file(str(app_file), default_timeout=45)

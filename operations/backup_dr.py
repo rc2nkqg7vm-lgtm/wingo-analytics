@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -25,6 +26,8 @@ from database.connection import (
 )
 from database.schema import initialize_schema
 from services.system_monitor import inc_counter
+
+logger = logging.getLogger(__name__)
 
 
 def _sha256_file(path: Path) -> str:
@@ -287,7 +290,21 @@ class BackupDRManager:
 
         pre_snap = None
         if self.db_path.exists():
-            pre_snap = self.create_backup(notes=f"pre_restore_safety_before_{check['backup_id']}", auto_prune=False)
+            try:
+                pre_snap = self.create_backup(notes=f"pre_restore_safety_before_{check['backup_id']}", auto_prune=False)
+            except Exception as pre_err:
+                logger.warning(
+                    "Pre-restore live backup skipped (%s); copying raw file before restore",
+                    pre_err,
+                )
+                try:
+                    self.backup_root.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(
+                        self.db_path,
+                        self.backup_root / f"corrupt_pre_restore_{check['backup_id']}.duckdb.bak",
+                    )
+                except OSError:
+                    pass
 
         with ipc_lock(self.db_path, timeout=8.0):
             os.replace(tmp_target, self.db_path)

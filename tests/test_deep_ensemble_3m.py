@@ -1,4 +1,5 @@
 import time
+import pytest
 import torch
 from analytics.gpu_models import _DualBranchSeqHybridNet, TensorMarkov5D
 from ml.kan_ode import KAN_ODE_MultiTaskModel
@@ -36,7 +37,9 @@ def test_deep_ensemble_parameter_count():
     assert p_net >= 3_000_000, f"Expected HybridNet >= 3M parameters, got {p_net}"
     assert total_ensemble_params >= 3_500_000, f"Expected total >= 3.5M parameters, got {total_ensemble_params}"
 
+@pytest.mark.benchmark
 def test_cuda_forward_latency():
+    torch.manual_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     net = _DualBranchSeqHybridNet(
         tab_dim=75,

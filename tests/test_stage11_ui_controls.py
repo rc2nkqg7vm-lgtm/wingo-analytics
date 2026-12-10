@@ -47,6 +47,7 @@ def isolated_control_center_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     return db_path
 
 
+@pytest.mark.ui
 def test_all_unified_platform_modes_and_time_windows(isolated_control_center_db: Path) -> None:
     app_file = Path(__file__).resolve().parents[1] / "app.py"
     at = AppTest.from_file(str(app_file), default_timeout=45)
