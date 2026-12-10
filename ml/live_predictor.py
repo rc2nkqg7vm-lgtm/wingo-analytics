@@ -992,13 +992,15 @@ class LivePredictionEngine:
         if n_post < 50:
             return {"status": "insufficient_data", "n_records": n_raw, "message": "Insufficient post-warmup samples."}
 
-        # Chronological trailing holdout slice (zero leakage) for honest calibration & ensemble weighting
+        # Chronological purged trailing holdout slice (zero lookahead leakage) for honest calibration & ensemble weighting
         eval_n = min(180, max(20, n_post // 5))
+        purge_gap = 5 if n_post >= (eval_n + 45) else 0
         split = n_post - eval_n
-        X_tr, X_ev = X_np[:split], X_np[split:]
-        yb_tr, yb_ev = yb_np[:split], yb_np[split:]
-        yd_tr, yd_ev = yd_np[:split], yd_np[split:]
-        S_tr = seq_full[:split] if seq_full is not None else None
+        tr_end = max(30, split - purge_gap)
+        X_tr, X_ev = X_np[:tr_end], X_np[split:]
+        yb_tr, yb_ev = yb_np[:tr_end], yb_np[split:]
+        yd_tr, yd_ev = yd_np[:tr_end], yd_np[split:]
+        S_tr = seq_full[:tr_end] if seq_full is not None else None
         S_ev = seq_full[split:] if seq_full is not None else None
 
         families = MODE_FAMILY_PLAN.get(self.gpu_mode, MODE_FAMILY_PLAN["default"])
@@ -1096,8 +1098,8 @@ class LivePredictionEngine:
         # 3. Train Joint Multi-Task 10-Digit + BS GPU Neural Net + 10-Class CUDA XGBoost across data
         mt_acc_digit = 0.10
         mt_scaler = StandardScaler()
-        X_tr_scaled = mt_scaler.fit_transform(X_np[:split]).astype(np.float32)
-        X_ev_scaled = mt_scaler.transform(X_np[split:]).astype(np.float32) if len(X_ev) > 0 else np.empty((0, X_np.shape[1]), dtype=np.float32)
+        X_tr_scaled = mt_scaler.fit_transform(X_tr).astype(np.float32)
+        X_ev_scaled = mt_scaler.transform(X_ev).astype(np.float32) if len(X_ev) > 0 else np.empty((0, X_np.shape[1]), dtype=np.float32)
         if not is_gpu_stopped() and len(np.unique(yb_tr)) >= 2:
             mt_hp = build_family_hyperparams(self.gpu_mode, "deep_multitask_digit", markov_config=mcfg)
             mt_tr = MultiTaskSequenceGPUModel(
@@ -1142,7 +1144,10 @@ class LivePredictionEngine:
         for item in stats:
             item["ensemble_weight"] = self.model_weights.get(item["family_id"], 0.0)
 
-        # Calibrate distribution-free Split Conformal threshold on out-of-sample holdout predictions
+        # Calibrate distribution-free Split Conformal threshold & true weighted ensemble holdout metrics
+        ens_bs_acc_val: Optional[float] = None
+        ens_brier_val: Optional[float] = None
+        ens_ll_val: Optional[float] = None
         if len(X_ev) >= 20 and len(np.unique(yb_ev)) >= 2 and fitted_bin:
             try:
                 ens_p_ev = np.zeros(len(X_ev), dtype=np.float64)
@@ -1163,6 +1168,10 @@ class LivePredictionEngine:
                         continue
                 if ens_w > 0.0:
                     ens_p_ev = np.clip(ens_p_ev / ens_w, 1e-4, 1.0 - 1e-4)
+                    ens_pred_lbl = (ens_p_ev >= 0.5).astype(np.int64)
+                    ens_bs_acc_val = float(np.mean(ens_pred_lbl == yb_ev))
+                    ens_brier_val = float(np.mean((ens_p_ev - yb_ev) ** 2))
+                    ens_ll_val = float(-np.mean(yb_ev * np.log(ens_p_ev) + (1.0 - yb_ev) * np.log(1.0 - ens_p_ev)))
                     cal_clf = SplitConformalClassifier(alpha=0.10)
                     cal_clf.calibrate(np.column_stack([1.0 - ens_p_ev, ens_p_ev]), yb_ev)
                     self.conformal_threshold = float(np.clip(cal_clf.threshold, 0.35, 0.90))
@@ -1179,9 +1188,9 @@ class LivePredictionEngine:
         self.last_train_duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self.gpu_device_summary = ", ".join(sorted(gpu_devices_seen)) if gpu_devices_seen else "cpu"
 
-        mean_bs_acc = float(np.mean([s["holdout_accuracy"] for s in stats])) if stats else 0.5
-        mean_brier = float(np.mean([s["holdout_brier"] for s in stats])) if stats else 0.25
-        mean_ll = float(np.mean([s["holdout_log_loss"] for s in stats])) if stats else 0.6931
+        mean_bs_acc = ens_bs_acc_val if ens_bs_acc_val is not None else (float(np.mean([s["holdout_accuracy"] for s in stats])) if stats else 0.5)
+        mean_brier = ens_brier_val if ens_brier_val is not None else (float(np.mean([s["holdout_brier"] for s in stats])) if stats else 0.25)
+        mean_ll = ens_ll_val if ens_ll_val is not None else (float(np.mean([s["holdout_log_loss"] for s in stats])) if stats else 0.6931)
 
         self.holdout_summary = {
             "gpu_mode": self.gpu_mode,
@@ -1561,7 +1570,8 @@ class LivePredictionEngine:
             p_mk_ref = float(mk_h.get("big_prob", 0.50))
 
             for fid, spec in MODEL_CATALOG.items():
-                if fid in self.binary_models:
+                is_fitted_model = fid in self.binary_models
+                if is_fitted_model:
                     est = self.binary_models[fid]
                     try:
                         if spec.supports_sequence and seq_next is not None:
@@ -1573,17 +1583,16 @@ class LivePredictionEngine:
                             p1 = float(est.predict_proba(X_next)[0, 1])
                         except Exception:
                             p1 = p_mk_ref
-                    w = float(self.model_weights.get(fid, 1.0 / len(MODEL_CATALOG)))
+                    w = float(self.model_weights.get(fid, 1.0 / max(1, len(self.binary_models))))
                 else:
-                    # Model not yet fitted in this tier: calibrate projection from Markov + architecture prior
-                    fam_hash = abs(hash(fid)) % 100
-                    arch_offset = ((fam_hash - 50) / 1000.0)
-                    p1 = float(np.clip(p_mk_ref + arch_offset, 0.05, 0.95))
-                    w = 1.0 / len(MODEL_CATALOG)
+                    # Unfitted in current GPU tier: report deterministic Markov prior transparently without fake jitter
+                    p1 = float(np.clip(p_mk_ref, 0.05, 0.95))
+                    w = 0.0
 
                 p1 = float(np.clip(p1, 1e-4, 1.0 - 1e-4))
-                weighted_big += w * p1
-                total_w += w
+                if w > 0.0:
+                    weighted_big += w * p1
+                    total_w += w
                 bs_votes.append(
                     {
                         "family_id": fid,
@@ -1591,6 +1600,7 @@ class LivePredictionEngine:
                         "prob_big": round(p1, 4),
                         "call_size": "Big" if p1 >= 0.5 else "Small",
                         "weight": round(w, 4),
+                        "is_fitted": is_fitted_model,
                     }
                 )
 
@@ -1823,10 +1833,10 @@ class LivePredictionEngine:
             self.holdout_summary,
         )
 
-        # 1. PRNG Cryptanalysis & NIST Entropy Audit
+        # 1. PRNG Cryptanalysis & NIST Entropy Audit (bounded recent window for <2ms inference)
         numbers_list = list(ordered["number"].astype(int))
         prng_engine = PRNGCipherEngine()
-        prng_rep = prng_engine.analyze_stream(numbers_list)
+        prng_rep = prng_engine.analyze_stream(numbers_list[-400:])
         prng_intel = {
             "status": prng_rep.status,
             "entropy_score": round(float(prng_rep.entropy_score), 4),

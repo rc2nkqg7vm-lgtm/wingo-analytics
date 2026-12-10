@@ -139,28 +139,35 @@ class EntropyAuditor:
 
     @staticmethod
     def approximate_entropy(seq: List[int], m: int = 2, r: float = 0.2) -> float:
-        """Compute Approximate Entropy (ApEn) over sequence."""
+        """Compute Approximate Entropy (ApEn) over sequence using bounded chunked vectorization."""
         n = len(seq)
         m = int(m)
         if m < 1 or n < max(15, m + 2):
             return 1.0
 
-        # Standard deviation
-        mean = sum(seq) / n
-        var = sum((x - mean) ** 2 for x in seq) / n
-        std = math.sqrt(var) if var > 1e-9 else 1.0
-        threshold = r * std
+        import numpy as np
+
+        arr = np.asarray(seq, dtype=np.float64)
+        std = float(np.std(arr))
+        if std <= 1e-9:
+            std = 1.0
+        threshold = float(r) * std
 
         def _phi(order: int) -> float:
-            patterns = [seq[i : i + order] for i in range(n - order + 1)]
-            counts = []
-            for p1 in patterns:
-                count = sum(
-                    1 for p2 in patterns
-                    if max(abs(a - b) for a, b in zip(p1, p2, strict=False)) <= threshold
-                )
-                counts.append(count / len(patterns))
-            return sum(math.log(c) for c in counts if c > 0) / len(patterns)
+            windows = np.lib.stride_tricks.sliding_window_view(arr, order)
+            k = len(windows)
+            if k <= 0:
+                return 0.0
+            counts = np.zeros(k, dtype=np.float64)
+            # Tile columns in chunks of 256 so peak memory stays under ~2 MiB even at large N
+            chunk_sz = 256
+            for start in range(0, k, chunk_sz):
+                block = windows[start : start + chunk_sz]
+                diffs = np.abs(windows[:, None, :] - block[None, :, :]).max(axis=2)
+                counts += np.sum(diffs <= threshold, axis=1)
+            probs = counts / float(k)
+            valid = probs[probs > 0.0]
+            return float(np.sum(np.log(valid)) / float(k))
 
         phi_m = _phi(m)
         phi_m1 = _phi(m + 1)

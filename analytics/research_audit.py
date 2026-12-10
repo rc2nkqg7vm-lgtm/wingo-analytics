@@ -47,8 +47,14 @@ MODEL_METADATA_REGISTRY: dict[str, dict[str, str]] = {
     "Deep ResNet (PyTorch)": {"family": "Deep SwiGLU ResNet", "tier": "deep_cuda", "version": "3.0.0"},
     "TCN Sequence Net": {"family": "Causal Dilated TCN", "tier": "deep_cuda", "version": "3.0.0"},
     "RoPE Transformer": {"family": "Causal Rotary Transformer", "tier": "deep_cuda", "version": "3.0.0"},
+    "BiLSTM Attention (PyTorch)": {"family": "Bidirectional LSTM + Attention", "tier": "deep_cuda", "version": "3.0.0"},
+    "MLP-Mixer TabNet (PyTorch)": {"family": "Token/Channel MLP-Mixer", "tier": "deep_cuda", "version": "3.0.0"},
+    "Multi-Task Hybrid (BS+10D)": {"family": "Dual-Branch Multi-Task Net", "tier": "deep_cuda", "version": "3.0.0"},
+    "Temporal Fusion Gated (PyTorch)": {"family": "Gated Variable Selection Net", "tier": "deep_cuda", "version": "3.0.0"},
+    "Kolmogorov-Arnold Network (PyTorch)": {"family": "Parametric RBF KAN Sequence Net", "tier": "deep_cuda", "version": "3.0.0"},
     "Autoencoder": {"family": "Reconstruction Anomaly", "tier": "deep_anomaly", "version": "3.0.0"},
     "VAE": {"family": "Variational Generative", "tier": "deep_anomaly", "version": "3.0.0"},
+    "Multi-Param Markov Chain": {"family": "Adaptive Dirichlet Markov Chain", "tier": "markov", "version": "3.0.0"},
 }
 
 

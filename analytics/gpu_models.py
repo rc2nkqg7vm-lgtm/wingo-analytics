@@ -260,6 +260,27 @@ class _CausalRotaryTransformerBlock(nn.Module):
         self.norm2 = nn.LayerNorm(dim)
         self.ff = nn.Sequential(nn.Linear(dim, ff_dim), nn.GELU(), nn.Dropout(dropout), nn.Linear(ff_dim, dim))
         self.drop = nn.Dropout(dropout)
+        self._rope_cache: dict[tuple[int, int, str, Any], tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def _get_rope(
+        self, seq_len: int, hd_even: int, device: torch.device, dtype: torch.dtype
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        key = (seq_len, hd_even, str(device), dtype)
+        cached = self._rope_cache.get(key)
+        if cached is not None:
+            return cached
+        pos = torch.arange(seq_len, device=device, dtype=torch.float32).unsqueeze(1)
+        inv_freq = torch.exp(
+            torch.arange(0, hd_even, 2, device=device, dtype=torch.float32) * -(math.log(10000.0) / max(1, hd_even))
+        )
+        angles = pos * inv_freq
+        emb = torch.cat((angles, angles), dim=-1).unsqueeze(0).unsqueeze(0)
+        cos = emb.cos().to(dtype=dtype)
+        sin = emb.sin().to(dtype=dtype)
+        if len(self._rope_cache) > 8:
+            self._rope_cache.clear()
+        self._rope_cache[key] = (cos, sin)
+        return cos, sin
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, L, C = x.shape
@@ -269,14 +290,7 @@ class _CausalRotaryTransformerBlock(nn.Module):
         hd = q.shape[-1]
         hd_even = (hd // 2) * 2
         if hd_even >= 2:
-            pos = torch.arange(L, device=x.device, dtype=torch.float32).unsqueeze(1)
-            inv_freq = torch.exp(
-                torch.arange(0, hd_even, 2, device=x.device, dtype=torch.float32) * -(math.log(10000.0) / max(1, hd_even))
-            )
-            angles = pos * inv_freq
-            emb = torch.cat((angles, angles), dim=-1).unsqueeze(0).unsqueeze(0)
-            cos = emb.cos().to(dtype=q.dtype)
-            sin = emb.sin().to(dtype=q.dtype)
+            cos, sin = self._get_rope(L, hd_even, x.device, q.dtype)
             q_rot, k_rot = _apply_rope(q[..., :hd_even], k[..., :hd_even], cos, sin)
             if hd_even < hd:
                 q = torch.cat((q_rot, q[..., hd_even:]), dim=-1)
@@ -702,6 +716,27 @@ class MultiTaskSequenceGPUModel:
         dev, reason = _select_device(self.prefer_gpu)
         self.device_executed = str(dev)
         self.fallback_reason = reason
+        try:
+            self._train_multitask_on_device(Xt, Xs, yb, yd, has_digits, dev)
+        except RuntimeError as exc:
+            if dev.type == "cuda" and ("out of memory" in str(exc).lower() or "cuda" in str(exc).lower()):
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                self.device_executed = "cpu_oom_fallback"
+                self._train_multitask_on_device(Xt, Xs, yb, yd, has_digits, torch.device("cpu"))
+            else:
+                raise
+        return self
+
+    def _train_multitask_on_device(
+        self,
+        Xt: np.ndarray,
+        Xs: np.ndarray,
+        yb: np.ndarray,
+        yd: np.ndarray,
+        has_digits: bool,
+        dev: torch.device,
+    ) -> None:
         net = _DualBranchSeqHybridNet(
             tab_dim=Xt.shape[1],
             seq_channels=Xs.shape[2],
@@ -757,7 +792,6 @@ class MultiTaskSequenceGPUModel:
                 scaler.step(opt)
                 scaler.update()
         self.net_ = net
-        return self
 
     def predict_multitask(self, X_tab: np.ndarray, X_seq: Optional[np.ndarray] = None) -> tuple[np.ndarray, np.ndarray]:
         if self.net_ is None:

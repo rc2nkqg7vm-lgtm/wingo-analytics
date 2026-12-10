@@ -114,6 +114,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"[ERROR] Evaluation incomplete: {res}", file=sys.stderr)
         return 1
 
+    try:
+        from database.repository import compute_dataframe_sha256
+        from mlops.evaluation_ledger import EvaluationLedger
+
+        EvaluationLedger().record_benchmark_results(
+            res,
+            dataset_hash=compute_dataframe_sha256(df),
+            channel_id=str(args.channel or "default"),
+        )
+    except Exception as exc:
+        print(f"[WARN] Skipped persistent ledger recording: {exc}", file=sys.stderr)
+
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

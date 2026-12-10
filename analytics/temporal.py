@@ -29,14 +29,17 @@ def rolling_entropy(
 
     Returns a DataFrame with columns ``start_index`` and ``entropy``.
     """
-    numbers = frame["number"].dropna().astype(int).values
-    n = len(numbers)
+    if frame is None or frame.empty or "number" not in frame.columns or int(window) <= 0:
+        return pd.DataFrame(columns=["start_index", "entropy"])
+    num_s = pd.to_numeric(frame["number"], errors="coerce")
+    valid = num_s[(num_s.notna()) & (num_s % 1 == 0) & num_s.between(0, 9)].astype(int).to_numpy()
+    n = len(valid)
     if n < window:
         return pd.DataFrame(columns=["start_index", "entropy"])
 
     rows: list[dict[str, Any]] = []
     for i in range(n - window + 1):
-        chunk = numbers[i : i + window]
+        chunk = valid[i : i + window]
         counts = np.bincount(chunk, minlength=10).astype(float)
         probs = counts / window
         probs = probs[probs > 0]
@@ -75,7 +78,8 @@ def cusum_analysis(frame: pd.DataFrame) -> pd.DataFrame:
     if frame is None or frame.empty or "number" not in frame.columns:
         return pd.DataFrame(columns=["position", "digit", "cusum"])
 
-    numbers = frame["number"].dropna().to_numpy(dtype=np.int16)
+    num_s = pd.to_numeric(frame["number"], errors="coerce")
+    numbers = num_s[(num_s.notna()) & (num_s % 1 == 0) & num_s.between(0, 9)].astype(np.int16).to_numpy()
     n = len(numbers)
     if n == 0:
         return pd.DataFrame(columns=["position", "digit", "cusum"])

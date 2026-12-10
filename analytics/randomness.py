@@ -225,7 +225,8 @@ def poker_test(
     observed_distinct: Counter[int] = Counter()
     n_groups = 0
     for seg in blocks:
-        nums = seg["number"].dropna().astype(int).to_numpy()
+        num_s = pd.to_numeric(seg["number"], errors="coerce")
+        nums = num_s[(num_s.notna()) & (num_s % 1 == 0) & num_s.between(0, 9)].astype(int).to_numpy()
         seg_groups = len(nums) // group_size
         n_groups += seg_groups
         for g in range(seg_groups):
@@ -322,7 +323,8 @@ def gap_test(
     blocks = split_contiguous_blocks(df, min_len=2)
     all_gaps: list[float] = []
     for seg in blocks:
-        nums = seg["number"].dropna().astype(int).to_numpy()
+        num_s = pd.to_numeric(seg["number"], errors="coerce")
+        nums = num_s[(num_s.notna()) & (num_s % 1 == 0) & num_s.between(0, 9)].astype(int).to_numpy()
         positions = np.where(nums == digit)[0]
         if len(positions) >= 2:
             all_gaps.extend(np.diff(positions).astype(float).tolist())
@@ -412,7 +414,8 @@ def spectral_dft_test(
             if len(seq) >= 16:
                 seg_bits.append(np.where(seq == "Big", 1.0, -1.0))
         else:
-            nums = seg["number"].dropna().to_numpy()
+            num_s = pd.to_numeric(seg["number"], errors="coerce")
+            nums = num_s[(num_s.notna()) & (num_s % 1 == 0) & num_s.between(0, 9)].astype(int).to_numpy()
             if len(nums) >= 16:
                 seg_bits.append(np.where(nums % 2 == 1, 1.0, -1.0))
 

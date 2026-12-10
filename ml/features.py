@@ -68,14 +68,21 @@ def build_causal_feature_matrix(
         return empty, pd.Series(dtype=int), pd.Series(dtype=int), pd.Series(dtype=str), pd.Series(dtype=str)
 
     ordered, _, _ = order_records_chronologically(frame)
-    valid_mask = ordered["number"].notna()
-    ordered = ordered.loc[valid_mask].reset_index(drop=True)
+    if "number" not in ordered.columns:
+        empty = pd.DataFrame()
+        return empty, pd.Series(dtype=int), pd.Series(dtype=int), pd.Series(dtype=str), pd.Series(dtype=str)
+    num_coerced = pd.to_numeric(ordered["number"], errors="coerce")
+    valid_mask = num_coerced.notna() & (num_coerced % 1 == 0) & num_coerced.between(0, 9)
+    ordered = ordered.loc[valid_mask].copy().reset_index(drop=True)
     n = len(ordered)
+    if n == 0:
+        empty = pd.DataFrame()
+        return empty, pd.Series(dtype=int), pd.Series(dtype=int), pd.Series(dtype=str), pd.Series(dtype=str)
     if n <= warmup + 5:
         warmup = max(5, min(20, n // 4))
 
     _, is_contig_step, _, _ = annotate_contiguity(ordered)
-    nums = ordered["number"].astype(int).to_numpy().clip(0, 9)
+    nums = pd.to_numeric(ordered["number"], errors="coerce").astype(int).to_numpy().clip(0, 9)
     bs = (nums >= 5).astype(int)
     parity = (nums % 2).astype(float)
     periods_raw = ordered["period"].astype(str) if "period" in ordered.columns else pd.Series([str(i) for i in range(n)])
@@ -226,7 +233,7 @@ def build_causal_feature_matrix(
         probs_mat = (csum[20:n] - csum[0 : n - 20]) / 20.0
         with np.errstate(divide="ignore", invalid="ignore"):
             terms = np.where(probs_mat > 0, -probs_mat * np.log2(np.maximum(probs_mat, 1e-12)), 0.0)
-        roll_entropy[20:] = terms.sum(axis=1)
+        roll_entropy[20:] = np.where(contig_run_before[20:] >= 20, terms.sum(axis=1), math.log2(10.0))
 
     fft_dom_power = np.full(n, 0.1, dtype=float)
     fft_flatness = np.full(n, 0.5, dtype=float)
@@ -235,10 +242,12 @@ def build_causal_feature_matrix(
         centered = wins - wins.mean(axis=1, keepdims=True)
         psd = np.abs(np.fft.rfft(centered, axis=1))[:, 1:] ** 2
         psd_sum = np.maximum(1e-9, psd.sum(axis=1))
-        fft_dom_power[32:] = psd.max(axis=1) / psd_sum
+        dom_vals = psd.max(axis=1) / psd_sum
+        fft_dom_power[32:] = np.where(contig_run_before[32:] >= 32, dom_vals, 0.1)
         geo = np.exp(np.mean(np.log(np.maximum(1e-9, psd)), axis=1))
         arith = np.maximum(1e-9, psd.mean(axis=1))
-        fft_flatness[32:] = np.clip(geo / arith, 0.0, 1.0)
+        flat_vals = np.clip(geo / arith, 0.0, 1.0)
+        fft_flatness[32:] = np.where(contig_run_before[32:] >= 32, flat_vals, 0.5)
 
     day_slot = (seq_idx % 2880.0) / 2880.0
     two_pi_slot = 2.0 * math.pi * day_slot

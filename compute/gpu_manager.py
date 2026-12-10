@@ -215,6 +215,7 @@ class GPUComputeManager:
         self._lock = threading.RLock()
         self._max_vram_fraction = max(0.25, min(0.95, float(max_vram_fraction)))
         self._jobs: dict[str, ComputeJobRecord] = {}
+        self._max_job_history = 200
         self._pq: list[tuple[int, float, str]] = []
         self._task_fns: dict[str, Callable[[ComputeJobRecord, Callable[[], None]], dict[str, Any]]] = {}
         self._paused_jobs: set[str] = set()
@@ -329,6 +330,15 @@ class GPUComputeManager:
             self._jobs[jid] = rec
             self._task_fns[jid] = fn
             heapq.heappush(self._pq, (prio, time.monotonic(), jid))
+            if len(self._jobs) > self._max_job_history:
+                done_ids = [
+                    k for k, v in self._jobs.items() if v.state in {"COMPLETED", "FAILED", "CANCELLED"}
+                ]
+                excess = len(self._jobs) - self._max_job_history
+                for stale_id in done_ids[:excess]:
+                    self._jobs.pop(stale_id, None)
+                    self._cancelled_jobs.discard(stale_id)
+                    self._paused_jobs.discard(stale_id)
         self.ensure_worker_started()
         self._worker_wake.set()
         return rec
@@ -452,8 +462,9 @@ class GPUComputeManager:
             self._worker_wake.set()
             return True
 
-    def stop_all_jobs(self) -> int:
-        request_gpu_stop()
+    def stop_all_jobs(self, *, global_stop: bool = True) -> int:
+        if global_stop:
+            request_gpu_stop()
         cancelled = 0
         with self._lock:
             for jid, rec in self._jobs.items():

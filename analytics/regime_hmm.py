@@ -62,26 +62,33 @@ class WinGoRegimeHMM:
         """Convert heterogeneous sizes (Big/Small strings, 0..9 digits, or 0/1 ints) to binary 0/1 ints."""
         # Detect whether input is draw digits 0..9 or binary 0/1 labels
         has_digits_above_one = False
+        parsed_vals: list[int] = []
         for s in sizes:
-            if not isinstance(s, str):
-                try:
-                    if int(s) > 1:
-                        has_digits_above_one = True
-                        break
-                except Exception:
-                    pass
-
-        out = []
-        for s in sizes:
+            if s is None or (isinstance(s, float) and not math.isfinite(s)):
+                continue
             if isinstance(s, str):
                 clean = s.strip().lower()
-                out.append(1 if clean.startswith("b") else 0)
+                if clean in {"big", "b", "small", "s"}:
+                    parsed_vals.append(1 if clean.startswith("b") else 0)
+                    continue
+                try:
+                    num = int(float(clean))
+                except ValueError:
+                    continue
             else:
-                val = int(s)
-                if has_digits_above_one:
-                    out.append(1 if val >= 5 else 0)
-                else:
-                    out.append(1 if val >= 1 else 0)
+                try:
+                    num = int(s)
+                except (TypeError, ValueError):
+                    continue
+            if num > 1:
+                has_digits_above_one = True
+            parsed_vals.append(num)
+
+        out = [
+            (1 if val >= 5 else 0) if has_digits_above_one else (1 if val >= 1 else 0)
+            for val in parsed_vals
+            if val is not None
+        ]
         return np.asarray(out, dtype=np.int64)
 
     def fit(self, digits: Sequence[int | str]) -> "WinGoRegimeHMM":

@@ -57,7 +57,10 @@ class ModelRegistry:
         with scoped_connection(self.db_path, read_only=False, timeout=8.0) as conn:
             initialize_schema(conn)
             if is_champion:
-                conn.execute("UPDATE model_registry SET is_champion = FALSE WHERE family = ?", [family])
+                conn.execute(
+                    "UPDATE model_registry SET is_champion = FALSE, stage = 'archived' WHERE family = ? AND (is_champion = TRUE OR stage = 'champion')",
+                    [family],
+                )
             conn.execute(
                 """
                 INSERT INTO model_registry (

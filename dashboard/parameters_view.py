@@ -105,12 +105,12 @@ MODEL_PARAMETER_REGISTRY: list[dict[str, Any]] = [
     },
     {
         "id": "lightgbm_gpu",
-        "name": "LightGBM GPU Booster",
-        "category": "GPU Boosted Tree",
-        "device": "RTX 3050 CUDA",
+        "name": "LightGBM Gradient Booster",
+        "category": "Classical Booster",
+        "device": "CPU OpenMP / Hist",
         "parameters": 24_600,
         "param_type": "Leaf Split Nodes",
-        "architecture": "Gradient-based One-Side Sampling (GOSS), 64 max leaves",
+        "architecture": "Histogram Leaf-Wise Booster (GOSS / 64 max leaves)",
     },
     {
         "id": "catboost_gpu",
@@ -237,6 +237,15 @@ MODEL_PARAMETER_REGISTRY: list[dict[str, Any]] = [
         "parameters": 1_500,
         "param_type": "Support Vectors",
         "architecture": "Unsupervised RBF Kernel Density Contour for Outlier Filtering",
+    },
+    {
+        "id": "isolation_forest",
+        "name": "Isolation Forest Anomaly Filter",
+        "category": "Anomaly Detection",
+        "device": "CPU",
+        "parameters": 1_800,
+        "param_type": "Isolation Splits",
+        "architecture": "Unsupervised Random Tree Partition Anomaly Scorer",
     },
 ]
 
