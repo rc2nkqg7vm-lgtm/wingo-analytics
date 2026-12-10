@@ -180,6 +180,8 @@ class MultiSourceIngestionManager:
             (s for s in self._sources.values() if s.enabled),
             key=lambda s: (s.priority, s.source_id),
         )
+        if not ordered:
+            return None
         for src in ordered:
             h = self._health[src.source_id]
             if h.circuit_open_until_mono <= now_m:

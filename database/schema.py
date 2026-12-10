@@ -408,17 +408,15 @@ def initialize_schema(conn: duckdb.DuckDBPyConnection) -> None:
     conn.execute(_AUDIT_EVENTS_DDL)
     conn.execute(_USERS_RBAC_DDL)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_records_event_time ON records (event_time_utc)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_records_import_id ON records (import_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_revisions_incoming ON record_revisions (incoming_import_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_revisions_existing ON record_revisions (existing_import_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_raw_imports_id ON raw_imports (import_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluation_ledger_created ON evaluation_ledger (created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events (created_at)")
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO dataset_meta (key, value) VALUES
-            ('schema_version', ?),
-            ('tx_seq', '1')
-        """,
-        [SCHEMA_VERSION],
-    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_rbac_token_hash ON users_rbac (api_token_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_alert_history_dedup ON alert_history (dedup_key)")
+    conn.execute("INSERT OR IGNORE INTO dataset_meta (key, value) VALUES ('tx_seq', '1')")
     conn.execute(
         "INSERT OR REPLACE INTO dataset_meta (key, value) VALUES ('schema_version', ?)",
         [SCHEMA_VERSION],

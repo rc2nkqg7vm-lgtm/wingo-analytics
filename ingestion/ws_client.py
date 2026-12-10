@@ -81,7 +81,7 @@ class WinGoWebSocketClient:
             try:
                 import websockets
 
-                ssl_ctx = ssl.create_default_context() if self.ws_url.startswith("wss://") else None
+                ssl_ctx = ssl.create_default_context() if self.ws_url.strip().lower().startswith("wss://") else None
                 async with websockets.connect(
                     self.ws_url,
                     ssl=ssl_ctx,
@@ -99,6 +99,12 @@ class WinGoWebSocketClient:
                         except asyncio.TimeoutError:
                             continue
                         self._handle_raw_message(raw)
+            except ImportError as exc:
+                with self._lock:
+                    self._last_error = str(exc)[:300]
+                    self._state = "polling_fallback"
+                logger.warning("WebSocket library unavailable; staying on HTTP polling fallback: %s", exc)
+                break
             except Exception as exc:
                 with self._lock:
                     self._reconnect_attempts += 1

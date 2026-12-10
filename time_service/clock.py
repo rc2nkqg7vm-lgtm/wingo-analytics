@@ -344,7 +344,8 @@ class TimeService:
 
             # Robust median over recent lowest-RTT samples
             recent = self._samples[-min(len(self._samples), 16) :]
-            offsets = sorted(s[1] for s in recent)
+            lowest_rtt = sorted(recent, key=lambda s: s[2])[: max(1, len(recent) // 2 or len(recent))]
+            offsets = sorted(s[1] for s in lowest_rtt)
             mid = len(offsets) // 2
             self._latest_offset_ms = offsets[mid]
             self._latest_rtt_ms = rtt_ms
@@ -423,7 +424,7 @@ def filter_frame_by_time_window(
             "reason": None if ts_col is not None else "Dataset has no timestamp column; showing full historical series.",
         }
 
-    ts = pd.to_datetime(df[ts_col], utc=True, errors="coerce")
+    ts = pd.to_datetime(df[ts_col], utc=True, errors="coerce", format="mixed")
     valid_ts = ts.notna()
     if not valid_ts.any():
         if window in {"1h", "6h", "12h", "24h", "7d", "30d", "custom"}:

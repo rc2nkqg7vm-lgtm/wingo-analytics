@@ -337,18 +337,20 @@ class BackupDRManager:
         return out
 
     def prune_old_backups(self, keep_count: int = 7) -> list[str]:
-        """Prune historical snapshots exceeding keep_count to avoid disk exhaustion."""
+        """Prune historical valid snapshots exceeding keep_count and remove empty failed dirs."""
         if not self.backup_root.exists():
             return []
-        snap_dirs = sorted(
-            [p for p in self.backup_root.iterdir() if p.is_dir() and p.name.startswith("bkp_")],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        if len(snap_dirs) <= keep_count:
-            return []
-
         pruned: list[str] = []
+        valid_snaps: list[Path] = []
+        for p in self.backup_root.iterdir():
+            if not p.is_dir() or not p.name.startswith("bkp_"):
+                continue
+            if not (p / "manifest.json").exists():
+                shutil.rmtree(p, ignore_errors=True)
+                pruned.append(p.name)
+            else:
+                valid_snaps.append(p)
+        snap_dirs = sorted(valid_snaps, key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in snap_dirs[keep_count:]:
             try:
                 shutil.rmtree(stale, ignore_errors=True)

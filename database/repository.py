@@ -33,6 +33,7 @@ from core.temporal import (
 from database.connection import (
     _build_watermark_signature,
     _fetch_per_channel_watermarks,
+    get_db_path,
     ipc_lock,
 )
 from database.schema import SCHEMA_VERSION
@@ -619,6 +620,7 @@ def load_revisions(conn: duckdb.DuckDBPyConnection, limit: int = 200) -> pd.Data
     """Return recorded duplicate/conflict revision entries, newest first."""
     cols = [
         "revision_id", "channel_id", "period", "existing_number", "incoming_number",
+        "existing_big_small", "incoming_big_small",
         "existing_colors", "incoming_colors", "existing_event_time_utc", "incoming_event_time_utc",
         "existing_import_id", "incoming_import_id", "conflict_type", "detected_at",
     ]
@@ -688,11 +690,11 @@ def delete_import(conn: duckdb.DuckDBPyConnection, import_id: str) -> None:
 
 def backup_to_parquet(
     conn: duckdb.DuckDBPyConnection,
-    target_path: Optional[str] = None,
+    target_path: Optional[str | Path] = None,
 ) -> str:
     """Export the validated ``records`` table to a ZSTD-compressed Parquet file."""
     if target_path is None:
-        backup_dir = Path(__file__).resolve().parent.parent / "data" / "database" / "backups"
+        backup_dir = get_db_path().parent / "backups"
         backup_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         target_file = backup_dir / f"wingo_backup_{ts}.parquet"
@@ -717,7 +719,23 @@ def get_period_gaps(
     channel_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Scan stored periods per channel and return intra-day sequential missing gaps."""
-    df = load_records_by_source(conn, source_filter, channel_id=channel_id)
+    if not _table_exists(conn, "records"):
+        return []
+    cols = _table_columns(conn, "records")
+    sel_cols = [c for c in ("channel_id", "period", "event_time_utc") if c in cols]
+    if "period" not in sel_cols:
+        return []
+    clauses: list[str] = []
+    params: list[object] = []
+    if channel_id is not None and "channel_id" in cols:
+        clauses.append("channel_id = ?")
+        params.append(channel_id)
+    elif source_filter == "wingo_30s" and "channel_id" in cols:
+        clauses.append("channel_id IN ('wingo_30s', 'default')")
+    elif source_filter == "synthetic" and "channel_id" in cols:
+        clauses.append("channel_id = 'synthetic_rng'")
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    df = conn.execute(f"SELECT {', '.join(sel_cols)} FROM records{where}", params).fetchdf()  # noqa: S608
     if df.empty or "period" not in df.columns:
         return []
 
@@ -772,8 +790,14 @@ def search_records(
         clauses.append("channel_id = ?")
         params.append(channel_id)
     if period_prefix is not None:
-        clauses.append("period LIKE ? || '%'")
-        params.append(period_prefix)
+        escaped_prefix = (
+            str(period_prefix)
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        clauses.append("period LIKE ? || '%' ESCAPE '\\'")
+        params.append(escaped_prefix)
     if number is not None:
         clauses.append("number = ?")
         params.append(number)
@@ -1048,12 +1072,19 @@ def load_records_decoupled(
 
     # Pure zero-write / zero-lock PyArrow read once schema, tx_seq, and SHA-256 match
     # (or when DuckDB is momentarily busy so db_tx_seq < 0, serving verified snapshot cleanly)
+    manifest_tx = None
+    if manifest is not None:
+        try:
+            manifest_tx = int(manifest.get("tx_seq", -2))
+        except (TypeError, ValueError):
+            manifest_tx = None
     if (
         pq_path is not None
         and pq_path.exists()
         and manifest is not None
         and manifest.get("schema_version") == SCHEMA_VERSION
-        and (int(manifest.get("tx_seq", -2)) == db_tx_seq or db_tx_seq < 0)
+        and manifest_tx is not None
+        and (manifest_tx == db_tx_seq or db_tx_seq < 0)
     ):
         try:
             actual_sha = _file_sha256(pq_path)
@@ -1160,55 +1191,75 @@ def save_round_telemetry(
         return 0
     rt_cols = _table_columns(conn, "round_telemetry")
     has_utc_cols = {"provider_event_time_utc", "receipt_time_utc", "source_id"}.issubset(rt_cols)
-    inserted = 0
-    existing_periods = {
-        str(r[0])
-        for r in conn.execute("SELECT period FROM round_telemetry").fetchall()
-        if r and r[0] is not None
-    }
+
+    dedup_rows: list[dict[str, Any]] = []
+    seen_in_batch: set[str] = set()
     for row in telemetry_rows:
         period = str(row.get("period", "")).strip()
-        if not period or period in existing_periods:
+        if not period or period in seen_in_batch:
             continue
-        existing_periods.add(period)
+        seen_in_batch.add(period)
         raw_json = row.get("raw_json")
         if raw_json is not None and not isinstance(raw_json, str):
             raw_json = json.dumps(raw_json, default=str)
+        rec: dict[str, Any] = {
+            "period": period,
+            "type_id": int(row.get("type_id", 30) or 30),
+            "premium": row.get("premium"),
+            "service_time": row.get("service_time"),
+            "raw_json": raw_json,
+        }
+        if has_utc_cols:
+            rec["provider_event_time_utc"] = row.get("provider_event_time_utc")
+            rec["receipt_time_utc"] = row.get("receipt_time_utc")
+            rec["source_id"] = str(row.get("source_id", "yaarwin_primary"))
+        dedup_rows.append(rec)
+
+    if not dedup_rows:
+        return 0
+
+    candidates = [r["period"] for r in dedup_rows]
+    existing_periods: set[str] = set()
+    for i in range(0, len(candidates), 400):
+        chunk = candidates[i : i + 400]
+        ph = ",".join("?" for _ in chunk)
+        existing_periods.update(
+            str(r[0])
+            for r in conn.execute(f"SELECT period FROM round_telemetry WHERE period IN ({ph})", chunk).fetchall()  # noqa: S608
+            if r and r[0] is not None
+        )
+    new_rows = [r for r in dedup_rows if r["period"] not in existing_periods]
+    if not new_rows:
+        return 0
+
+    stage_df = pd.DataFrame(new_rows)
+    stage_name = f"__rt_stage_{uuid.uuid4().hex[:12]}"
+    conn.register(stage_name, stage_df)
+    try:
         if has_utc_cols:
             conn.execute(
-                """
+                f"""
                 INSERT OR IGNORE INTO round_telemetry
                     (period, type_id, premium, service_time, raw_json, provider_event_time_utc, receipt_time_utc, source_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    period,
-                    int(row.get("type_id", 30) or 30),
-                    row.get("premium"),
-                    row.get("service_time"),
-                    raw_json,
-                    row.get("provider_event_time_utc"),
-                    row.get("receipt_time_utc"),
-                    str(row.get("source_id", "yaarwin_primary")),
-                ],
+                SELECT period, type_id, premium, service_time, raw_json, provider_event_time_utc, receipt_time_utc, source_id
+                FROM {stage_name}
+                """  # noqa: S608
             )
         else:
             conn.execute(
-                """
+                f"""
                 INSERT OR IGNORE INTO round_telemetry
                     (period, type_id, premium, service_time, raw_json)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                [
-                    period,
-                    int(row.get("type_id", 30) or 30),
-                    row.get("premium"),
-                    row.get("service_time"),
-                    raw_json,
-                ],
+                SELECT period, type_id, premium, service_time, raw_json
+                FROM {stage_name}
+                """  # noqa: S608
             )
-        inserted += 1
-    return inserted
+    finally:
+        try:
+            conn.unregister(stage_name)
+        except duckdb.Error:
+            pass
+    return len(new_rows)
 
 
 def load_round_telemetry(

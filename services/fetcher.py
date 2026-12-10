@@ -768,6 +768,7 @@ class WinGoDataFetcher:
         end_dt = datetime.fromtimestamp(next_boundary, tz=timezone.utc)
         with self._lock:
             last_p = self._last_period or ""
+            circuit_open = self._circuit_open_until_mono > time.monotonic()
         issue_num = (advance_yaarwin_period(last_p, steps=1) or last_p) if last_p else ""
         return {
             "synced": False,
@@ -785,7 +786,7 @@ class WinGoDataFetcher:
             "timezone": IST_DISPLAY_LABEL,
             "remaining_seconds": round(rem, 2),
             "interval_seconds": step_s,
-            "circuit_open": self._circuit_open_until_mono > time.monotonic(),
+            "circuit_open": circuit_open,
         }
 
     def sync_latest_yaarwin(
@@ -861,11 +862,24 @@ class WinGoDataFetcher:
             with self._lock:
                 self._sync_cache = dict(res)
                 self._sync_cache_mono = time.monotonic()
+                self._last_fetch_time = format_ist_timestamp(datetime.now(timezone.utc))
+                self._consecutive_failures = 0
+                if saved > 0:
+                    self._rounds_fetched_count += int(saved)
                 if not clean.empty:
                     self._last_period = str(clean["period"].iloc[-1])
+                listeners = list(self._listeners) if saved > 0 else []
+            if listeners and not clean.empty:
+                latest_dict = clean.iloc[-1].to_dict()
+                for cb in listeners:
+                    try:
+                        cb(latest_dict)
+                    except Exception:
+                        pass
             return res
         except Exception as exc:
             with self._lock:
+                self._consecutive_failures += 1
                 self._circuit_open_until_mono = time.monotonic() + 30.0
             return {"success": False, "records_added": 0, "error": str(exc), "circuit_open": True}
         finally:

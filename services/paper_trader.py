@@ -113,9 +113,12 @@ class PaperTradingEngine:
                     actual_side=actual_side,
                     actual_number=actual_number,
                 )
+                if p_key:
+                    self._settled_periods.add(p_key)
                 self.trades.append(rec)
                 if len(self.trades) > 500:
                     self.trades = self.trades[-500:]
+                self._save_ledger()
                 return rec
 
             stake = units * self.unit_size

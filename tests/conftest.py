@@ -122,6 +122,19 @@ def _isolate_runtime_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requ
                 pass
     except Exception:
         pass
+    try:
+        import services.fetcher as f_mod
+
+        with f_mod._GLOBAL_FETCHER_LOCK:
+            fetchers = list(f_mod._FETCHERS_BY_DB.values())
+            f_mod._FETCHERS_BY_DB.clear()
+        for ft in fetchers:
+            try:
+                ft.stop()
+            except Exception:
+                pass
+    except Exception:
+        pass
     ml_tiers._GPU_STOP_EVENT.clear()
 
 

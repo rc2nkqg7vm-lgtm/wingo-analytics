@@ -51,7 +51,7 @@ from ml.live_predictor import (  # noqa: E402
 )
 from operations.parameters import ParameterManager  # noqa: E402
 from services.edge_publisher import EdgeSnapshotPublisher  # noqa: E402
-from services.fetcher import WinGoDataFetcher  # noqa: E402
+from services.fetcher import get_fetcher  # noqa: E402
 from time_service.clock import DEFAULT_DISPLAY_TZ, IST_DISPLAY_LABEL, format_ist_timestamp, now_ist  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -112,7 +112,7 @@ class ContinuousLiveTrainer:
         self._engine = LivePredictionEngine(gpu_mode="default", prefer_gpu=True)
         if getattr(self._engine, "last_trained_period", None):
             self._last_seen_period = str(self._engine.last_trained_period)
-        self._fetcher = WinGoDataFetcher(mode="yaarwin", yaarwin_type_id=30, db_path=self.db_path)
+        self._fetcher = get_fetcher(mode="yaarwin", yaarwin_type_id=30, db_path=self.db_path)
         self._edge_publisher = EdgeSnapshotPublisher()
         with _TRAINER_LOCK:
             _ACTIVE_TRAINERS.add(self)
@@ -185,6 +185,7 @@ class ContinuousLiveTrainer:
         norm = normalize_ml_scale_tier(gpu_mode)
         with self._lock:
             self._gpu_mode = norm
+        with self._engine_lock:
             self._engine.gpu_mode = norm
         return norm
 
@@ -364,14 +365,21 @@ class ContinuousLiveTrainer:
 
             from core.temporal import sort_key_for_period
 
+            if round_row and isinstance(round_row, dict) and round_row.get("period") and "period" in df.columns:
+                rr_period = str(round_row.get("period", "")).strip()
+                if rr_period and rr_period not in set(df["period"].astype(str)):
+                    df = pd.concat([df, pd.DataFrame([round_row])], ignore_index=True)
+
             latest_period = str(df["period"].iloc[-1]) if "period" in df.columns else ""
+            with self._lock:
+                prev_seen_period = self._last_seen_period
 
             # Warm up fast preview models if uninitialized
             if self._engine.markov_model is None or not self._engine.binary_models:
                 self._engine.fit_fast_preview(df.tail(300), markov_config=mcfg)
             else:
-                if sort_key_for_period(latest_period) > sort_key_for_period(self._last_seen_period) and "number" in df.columns:
-                    last_key = sort_key_for_period(self._last_seen_period) if self._last_seen_period else None
+                if sort_key_for_period(latest_period) > sort_key_for_period(prev_seen_period) and "number" in df.columns:
+                    last_key = sort_key_for_period(prev_seen_period) if prev_seen_period else None
                     mask_new = df["period"].map(lambda p: sort_key_for_period(p) > last_key) if last_key is not None else pd.Series(True, index=df.index)
                     new_nums = df.loc[mask_new, "number"].dropna().astype(int).tolist()
                     if new_nums:
@@ -492,10 +500,18 @@ class ContinuousLiveTrainer:
                         cur_period = str(df_check["period"].iloc[-1])
 
                 now_m = time.monotonic()
-                period_changed = bool(cur_period and cur_period != self._last_seen_period)
+                with self._lock:
+                    last_seen_p = self._last_seen_period
+                    last_train_m = self._last_train_mono
+                    last_fail_m = self._last_fail_mono
+                    min_retrain_s = self._min_retrain_interval_s
+                    auto_learn_flag = self._auto_learn
+                    active_gpu_mode = self._gpu_mode
+                    active_prefer_gpu = self._prefer_gpu
+                period_changed = bool(cur_period and cur_period != last_seen_p)
                 cooldown_elapsed = (
-                    self._last_train_mono is None or (now_m - self._last_train_mono) >= self._min_retrain_interval_s
-                ) and (self._last_fail_mono is None or (now_m - self._last_fail_mono) >= 60.0)
+                    last_train_m is None or (now_m - last_train_m) >= min_retrain_s
+                ) and (last_fail_m is None or (now_m - last_fail_m) >= 60.0)
 
                 if first:
                     first = False
@@ -503,21 +519,26 @@ class ContinuousLiveTrainer:
                 elif period_changed:
                     # Ultra-fast zero-lag online forecast & Telegram alert upon draw settlement
                     self.fast_predict_and_dispatch()
-                elif self._auto_learn and cooldown_elapsed:
+                elif auto_learn_flag and cooldown_elapsed:
                     # Scheduled background deep neural retraining (every 15 min)
-                    def _job(job_rec: Any, checkpoint_guard: Any) -> dict[str, Any]:
+                    def _job(
+                        job_rec: Any,
+                        checkpoint_guard: Any,
+                        gm: str = active_gpu_mode,
+                        pg: bool = active_prefer_gpu,
+                    ) -> dict[str, Any]:
                         checkpoint_guard()
                         return self.train_and_forecast_once(
-                            gpu_mode=self._gpu_mode,
-                            prefer_gpu=self._prefer_gpu,
+                            gpu_mode=gm,
+                            prefer_gpu=pg,
                             force_retrain=True,
                         )
 
                     rec = gpu_mgr.submit_job(
-                        f"Live AI/GPU Train ({self._gpu_mode})",
+                        f"Live AI/GPU Train ({active_gpu_mode})",
                         _job,
                         job_type="training",
-                        prefer_gpu=self._prefer_gpu,
+                        prefer_gpu=active_prefer_gpu,
                     )
                     while not self._stop_event.is_set() and not is_gpu_stopped():
                         st_job = gpu_mgr.get_job(rec.job_id) or {}

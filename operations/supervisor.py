@@ -26,6 +26,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Optional
 import urllib.error
@@ -44,6 +45,7 @@ from operations.process_control import (  # noqa: E402
     register_process,
     terminate_pid,
     unregister_process,
+    urlopen_loopback,
     write_stop_sentinel,
 )
 from services.edge_publisher import load_project_env_file  # noqa: E402
@@ -85,7 +87,8 @@ class ServiceRuntime:
     pid: Optional[int] = None
     started_at_mono: float = 0.0
     restart_timestamps: list[float] = field(default_factory=list)
-    status: str = "STOPPED"  # STOPPED | STARTING | RUNNING | CIRCUIT_OPEN | FAILED
+    next_restart_mono: float = 0.0
+    status: str = "STOPPED"  # STOPPED | STARTING | RUNNING | RESTART_PENDING | CIRCUIT_OPEN | FAILED
     last_error: Optional[str] = None
     last_health_status: Optional[str] = None
 
@@ -109,6 +112,7 @@ class WinGoSupervisor:
         self._services: dict[str, ServiceRuntime] = {}
         self._last_backup_probe_mono: float = 0.0
         self._backup_thread_active: bool = False
+        self._backup_lock = threading.Lock()
         self._init_service_specs()
 
     def _init_service_specs(self) -> None:
@@ -358,17 +362,23 @@ class WinGoSupervisor:
                 )
                 return
 
-            # Compute exponential backoff: 2^restarts seconds (capped at 30s)
+            # Compute exponential backoff: 2^restarts seconds (capped at 30s) without blocking check_all()
             restarts_in_window = len(srt.restart_timestamps)
             backoff_s = min(30.0, 2.0 ** min(restarts_in_window, 5))
-            logger.info(
-                "Attempting auto-heal for '%s' in %.1fs (attempt %d/%d)...",
-                name,
-                backoff_s,
-                restarts_in_window + 1,
-                srt.spec.max_restarts,
-            )
-            time.sleep(backoff_s)
+            if srt.next_restart_mono <= 0.0:
+                srt.next_restart_mono = now_m + backoff_s
+                srt.status = "RESTART_PENDING"
+                logger.info(
+                    "Scheduling auto-heal for '%s' in %.1fs (attempt %d/%d)...",
+                    name,
+                    backoff_s,
+                    restarts_in_window + 1,
+                    srt.spec.max_restarts,
+                )
+                return
+            if now_m < srt.next_restart_mono:
+                return
+            srt.next_restart_mono = 0.0
 
             # Free port if associated with service
             if srt.spec.port is not None:
@@ -387,13 +397,7 @@ class WinGoSupervisor:
                     srt.spec.health_url,
                     headers={"User-Agent": "WinGo-Supervisor/1.0"},
                 )
-                is_loopback = "127.0.0.1" in srt.spec.health_url or "localhost" in srt.spec.health_url
-                opener = (
-                    urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                    if is_loopback
-                    else urllib.request.build_opener()
-                )
-                with opener.open(req, timeout=2.5) as resp:
+                with urlopen_loopback(req, timeout=2.5) as resp:
                     if resp.status == 200:
                         srt.last_health_status = "HEALTHY"
                     else:
@@ -431,7 +435,7 @@ class WinGoSupervisor:
         now_s = time.time()
         latest_mtime = 0.0
         for snap_dir in mgr.backup_root.glob("bkp_*"):
-            if snap_dir.is_dir():
+            if snap_dir.is_dir() and (snap_dir / "manifest.json").exists():
                 latest_mtime = max(latest_mtime, snap_dir.stat().st_mtime)
         if latest_mtime > 0 and (now_s - latest_mtime) < float(interval_seconds):
             return None
@@ -454,13 +458,12 @@ class WinGoSupervisor:
         return {"manifest": manifest, "verification": verify_res}
 
     def _trigger_scheduled_backup_async(self) -> None:
-        import threading
-
         now_m = time.monotonic()
-        if self._backup_thread_active or (now_m - self._last_backup_probe_mono) < 300.0:
-            return
-        self._last_backup_probe_mono = now_m
-        self._backup_thread_active = True
+        with self._backup_lock:
+            if self._backup_thread_active or (now_m - self._last_backup_probe_mono) < 300.0:
+                return
+            self._last_backup_probe_mono = now_m
+            self._backup_thread_active = True
 
         def _worker() -> None:
             try:
@@ -468,7 +471,8 @@ class WinGoSupervisor:
             except Exception as exc:
                 logger.warning("Scheduled DR backup skipped due to error: %s", exc)
             finally:
-                self._backup_thread_active = False
+                with self._backup_lock:
+                    self._backup_thread_active = False
 
         threading.Thread(target=_worker, name="WinGoScheduledBackup", daemon=True).start()
 

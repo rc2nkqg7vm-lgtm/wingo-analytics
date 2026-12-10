@@ -57,8 +57,21 @@ def _read_registry() -> dict[str, dict[str, Any]]:
     try:
         data = json.loads(PID_REGISTRY_PATH.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed reading PID registry '%s': %s", PID_REGISTRY_PATH, exc)
         return {}
+
+
+def urlopen_loopback(req: urllib.request.Request | str, *, timeout: float = 2.0):
+    """Open URL bypassing HTTP(S)_PROXY env vars when targeting localhost/127.0.0.1."""
+    url_str = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    is_loopback = "127.0.0.1" in url_str or "localhost" in url_str or "[::1]" in url_str
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if is_loopback
+        else urllib.request.build_opener()
+    )
+    return opener.open(req, timeout=timeout)
 
 
 def _write_registry(data: dict[str, dict[str, Any]]) -> None:
@@ -406,26 +419,14 @@ def wait_and_activate_services(
         if not api_ok:
             try:
                 req_a = urllib.request.Request(f"{api_url}/health/live")
-                is_lb_a = "127.0.0.1" in api_url or "localhost" in api_url
-                opener_a = (
-                    urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                    if is_lb_a
-                    else urllib.request.build_opener()
-                )
-                with opener_a.open(req_a, timeout=1.5) as resp:
+                with urlopen_loopback(req_a, timeout=1.5) as resp:
                     api_ok = resp.status == 200
             except Exception:
                 pass
         if not ui_ok:
             try:
                 req_u = urllib.request.Request(ui_url)
-                is_lb_u = "127.0.0.1" in ui_url or "localhost" in ui_url
-                opener_u = (
-                    urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                    if is_lb_u
-                    else urllib.request.build_opener()
-                )
-                with opener_u.open(req_u, timeout=1.5) as resp:
+                with urlopen_loopback(req_u, timeout=1.5) as resp:
                     ui_ok = resp.status == 200
             except Exception:
                 pass
@@ -442,13 +443,7 @@ def wait_and_activate_services(
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            is_lb = "127.0.0.1" in api_url or "localhost" in api_url
-            opener_t = (
-                urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                if is_lb
-                else urllib.request.build_opener()
-            )
-            with opener_t.open(req, timeout=4.0) as resp:
+            with urlopen_loopback(req, timeout=4.0) as resp:
                 training_started = resp.status == 200
         except Exception as exc:
             logger.debug("Live training auto-activation skipped/deferred: %s", exc)

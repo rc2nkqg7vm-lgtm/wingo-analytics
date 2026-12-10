@@ -340,6 +340,7 @@ class PredictionScorecardLedger:
     def get_summary(self, limit: Optional[int] = None) -> dict[str, Any]:
         """Compile comprehensive accuracy metrics across audited rounds."""
         with self._lock:
+            self._maybe_reload()
             if not self._settled_audits:
                 return {
                     "total_audited": 0,
@@ -420,6 +421,7 @@ class PredictionScorecardLedger:
     def get_audit_records(self, limit: Optional[int] = None, filter_mode: str = "all") -> list[dict[str, Any]]:
         """Retrieve settled prediction audits with running PnL and streak telemetry."""
         with self._lock:
+            self._maybe_reload()
             if not self._settled_audits:
                 return []
             from core.temporal import sort_key_for_period

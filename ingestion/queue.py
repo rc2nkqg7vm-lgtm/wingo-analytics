@@ -247,15 +247,17 @@ class PersistentBoundedQueue:
                     return []
 
                 qids = [r[0] for r in rows]
-                placeholders = ",".join("?" for _ in qids)
-                conn.execute(
-                    f"""
-                    UPDATE queue_items
-                    SET lease_until_epoch = ?, attempts = attempts + 1
-                    WHERE queue_id IN ({placeholders})
-                    """,
-                    [lease_until, *qids],
-                )
+                for idx in range(0, len(qids), 400):
+                    chunk = qids[idx : idx + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(
+                        f"""
+                        UPDATE queue_items
+                        SET lease_until_epoch = ?, attempts = attempts + 1
+                        WHERE queue_id IN ({placeholders})
+                        """,
+                        [lease_until, *chunk],
+                    )
                 conn.execute("COMMIT;")
             except Exception:
                 if conn.in_transaction:
@@ -289,13 +291,26 @@ class PersistentBoundedQueue:
         ids = [queue_ids] if isinstance(queue_ids, str) else list(queue_ids)
         if not ids:
             return 0
-        placeholders = ",".join("?" for _ in ids)
+        removed = 0
         with self._lock, closing(self._connect()) as conn:
-            cur = conn.execute(
-                f"DELETE FROM queue_items WHERE queue_id IN ({placeholders})",
-                ids,
-            )
-            removed = int(cur.rowcount or 0)
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                for idx in range(0, len(ids), 400):
+                    chunk = ids[idx : idx + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur = conn.execute(
+                        f"DELETE FROM queue_items WHERE queue_id IN ({placeholders})",
+                        chunk,
+                    )
+                    removed += int(cur.rowcount or 0)
+                conn.execute("COMMIT;")
+            except Exception:
+                if conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK;")
+                    except sqlite3.Error:
+                        pass
+                raise
             self._stats["acked_total"] += removed
             return removed
 
