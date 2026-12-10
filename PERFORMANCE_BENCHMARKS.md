@@ -1,15 +1,15 @@
 # Performance Benchmarks (`tests/test_stage12_performance.py`)
 
-Measured on host workstation (`NVIDIA GeForce RTX 3050 Laptop GPU`, `4096.0` MiB VRAM, CUDA `12.6`, Python 3.12 `.venv`, `duckdb==1.5.6`).
+Measured on Windows 11 host (`Python 3.12.16`, `duckdb==1.5.6`, `pytest tests/test_stage12_performance.py -s`).
 
-## Latency Measurements (Stage 12 Verification Run)
+## Latency Measurements (Observed Run)
 
 | Benchmark | Sample Size | Observed Latency |
 |---|---|---|
-| Data normalization | 100 rows | `p50=18.72ms`, `p95=20.66ms` |
-| DuckDB single-row persist | 1 row | `p50=85.96ms`, `p95=92.77ms` |
-| Statistical suite execution | 500 rows | `p50=53.91ms`, `p95=54.66ms` |
-| Probability & entropy report | 500 rows | `228.98ms` |
-| FastAPI endpoint GET round-trip | TestClient | `p50=53.16ms`, `p95=69.26ms` |
+| Data normalization | 100 rows | `p50=31.31ms`, `p95=40.04ms` |
+| DuckDB single-row persist | 1 row | `p50=121.09ms`, `p95=148.83ms` |
+| Statistical suite execution | 500 rows | `p50=63.55ms`, `p95=72.04ms` |
+| Probability & entropy report | 500 rows | `253.69ms` |
+| FastAPI endpoint GET round-trip | TestClient | `p50=69.85ms`, `p95=177.66ms` |
 
-*(Re-verified on the final post-edit pytest run recorded in `TEST_RESULTS.md`.)*
+Reproducible benchmark command: `pytest tests/test_stage12_performance.py -s` (slow/wall-clock timing budgets tagged with `@pytest.mark.benchmark`).

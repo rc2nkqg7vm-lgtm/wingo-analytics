@@ -1,23 +1,20 @@
 # Statistical Methodology & Retrospective Research Safeguards
 
 ## Analytics & Probability Modules
-### `analytics/probability.py` (102 lines)
-- Top-level functions: `wilson_interval` (L17), `entropy` (L38), `entropy_analysis` (L50), `bayesian_posterior_mean` (L92)
-### `analytics/randomness.py` (530 lines)
-- Top-level functions: `_validate_df` (L26), `chi_square_uniformity` (L39), `binomial_balance` (L95), `serial_correlation_test` (L130), `poker_test` (L206), `gap_test` (L293), `spectral_dft_test` (L385), `approximate_entropy_test` (L454)
-### `analytics/sequences.py` (308 lines)
-- Top-level functions: `transition_matrix` (L17), `runs_test` (L22), `runs_test_numbers` (L27), `autocorrelation` (L86), `_max_run_in_sequence` (L131), `longest_streaks` (L150), `contiguity_transition_analysis` (L200), `bitwise_and_xor_diagnostics` (L252)
-### `analytics/research_audit.py` (353 lines)
-- Top-level functions: `get_model_metadata` (L55), `_bootstrap_ci` (L64), `compute_expected_calibration_error` (L75), `compute_extended_binary_metrics` (L101), `apply_model_temperature` (L151), `fit_oof_model_temperatures` (L160), `fit_and_apply_calibration` (L180), `compute_conformal_prediction_sets` (L219), `compute_model_independence_analysis` (L253), `evaluate_model_validation_gate` (L290), `detect_confidence_anomalies_and_leakage` (L309)
-### `analytics/predictive_benchmark.py` (160 lines)
-- Top-level functions: `_validate_df` (L20), `_empirical_ngram_step` (L24), `walk_forward_backtest` (L83)
+- `analytics/probability.py` — `wilson_interval`, `entropy`, `entropy_analysis`, `bayesian_posterior_mean`.
+- `analytics/randomness.py` — `_validate_df`, `chi_square_uniformity`, `binomial_balance`, `serial_correlation_test`, `poker_test`, `gap_test`, `spectral_dft_test`, `approximate_entropy_test` (with strict digit `0..9` range and finite checks).
+- `analytics/sequences.py` — `transition_matrix`, `runs_test`, `runs_test_numbers`, `autocorrelation`, `_max_run_in_sequence`, `longest_streaks`, `contiguity_transition_analysis`, `bitwise_and_xor_diagnostics`.
+- `analytics/omission.py` — Contiguity-aware digit omission intervals and censoring-unbiased waiting-time estimators.
+- `analytics/advanced_fdr.py` & `analytics/significance.py` — Holm-Bonferroni, Benjamini-Hochberg, Storey positive FDR $q$-values, and permutation tests.
+- `analytics/changepoint.py` & `analytics/sprt.py` — Beta-Bernoulli Bayesian Online Changepoint Detection (BOCPD), PELT BIC segmentation, and Wald mixture SPRT.
+- `analytics/complexity.py` — Lempel-Ziv (`LZ76`), Sample Entropy (`SampEn`), Multiscale Entropy (`MSE`), and Bandt-Pompe Permutation Entropy.
+- `analytics/wavelet.py` & `analytics/wavelet_spectral.py` — Dyadic wavelet energy decomposition and Welch spectral entropy.
+- `analytics/topological.py` — Takens delay embedding ($d=3, \tau=2$) + Vietoris-Rips persistent homology (`beta_0`, `beta_1`, persistence entropy).
+- `analytics/prng_cipher.py` & `analytics/ppm_suffix_tree.py` — NIST randomness suite (`EntropyAuditor` vectorized ApEn), MT19937/LCG diagnostics, and variable-order PPM suffix tree (`max_order=5`).
+- `analytics/research_audit.py` — `MODEL_METADATA_REGISTRY` covering all `24` `MODEL_CATALOG` families, `N_eff` independence correction, ECE/Brier/LogLoss calibration metrics, temperature/Platt/isotonic scaling, split conformal sets, validation gates, and leakage detection.
+- `analytics/predictive_benchmark.py` — `walk_forward_backtest` empirical $n$-gram evaluation.
 
-## Core Statistical Methods
-1. **Marginal & Binomial Balance:** `chi_square_uniformity` over digits `0..9` and `binomial_balance` over Big (`5..9`) vs Small (`0..4`).
-2. **Uncertainty Quantification:** Exact Wilson score intervals (`wilson_interval`) for bounded small-sample proportions.
-3. **Information Theory:** Shannon entropy (`entropy`, `entropy_analysis`) and Bayesian Beta-Binomial posterior tracking (`bayesian_posterior_mean`).
-4. **Dependence & Runs Tests:** First-order Markov `transition_matrix`, `runs_test`, `runs_test_numbers`, and `poker_test`.
-5. **Research Audit Safeguards (`analytics/research_audit.py`):**
-   - Computes effective independent model count (`N_eff`) correcting for correlated predictions across ensembles.
-   - Enforces retrospective chronological holdout splits (`train -> calibration -> holdout`) with zero future leakage.
-   - Evaluates probabilistic calibration using Brier score, Log Loss, and Expected Calibration Error (ECE).
+## Core Safeguards
+1. **Strict Contiguity Segmentation:** Streak, omission, transition, and rolling spectral metrics reset across missing period boundaries and `channel_id` transitions (`core/temporal.py` `annotate_contiguity`).
+2. **Chronological Purge Discipline:** Out-of-sample evaluation and probability calibration enforce sequential `train | purge_gap | calibration | eval` non-overlap.
+3. **Null Baseline Disclosure:** Reports consistently juxtapose empirical hit rates against coin-flip (`50%` Size) and uniform (`10%` Digit) baselines alongside Wilson confidence bounds and `N_eff`.

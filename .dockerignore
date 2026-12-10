@@ -27,3 +27,8 @@ out_exports/
 .coverage
 .git/
 docs/
+.superpowers/
+cloudflare/wingo-web/node_modules/
+cloudflare/wingo-web/.cloudflare/
+cloudflare/wingo-web/dist/
+cloudflare/wingo-web/.dev.vars*

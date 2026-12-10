@@ -1,10 +1,13 @@
-# Autonomous Execution Log (Stages 0–15)
+# Execution & Audit Log
 
-1. **Stage 0–2 (Forensic Baseline & Backup):** Audited V1/V2 gaps, created lossless backup `backups/stage2_baseline_20261112_020708/`, established `RESTORATION_MATRIX.md`.
-2. **Stage 3–4 (Schema, Channel & F-26 Repairs):** Upgraded `wingo.duckdb` (`schema_version=2.0.0`, `mlops_schema_version=3.0.0`), repaired 17-digit midnight rollover (`F-26`) and channel isolation.
-3. **Stage 5–6 (Live YaarWin Ingestion & Time Calibration):** Built `MultiSourceIngestionManager`, `ws_client.py`, `ingestion/queue.py`, `time_service/clock.py`, and `run_poller.py`/`run_poller.bat`/`poller.bat`.
-4. **Stage 7–9 (CUDA GPU, 18 Model Families & MLOps):** Fixed DL tensor shapes, TCN/Transformer `predict_proba`, `XGBoostCUDAWrapper`, SVM calibration, Optuna/Grid/Random HPO, `evaluation_ledger`, Champion/Challenger/Rollback, passive Shadow mode, and Drift detection.
-5. **Stage 10 (Operations & FastAPI):** Implemented `WatchdogManager`, `BackupDRManager`, RBAC (`users_rbac`), Notifications, Parameters, and FastAPI service (`api/server.py`, `/health/*`, `/metrics`, `/api/v1/*`).
-6. **Stage 11 (Unified Control Center & OS Persistence):** Integrated `platform_mode` and UTC window filter into `app.py` with 5 new dashboard views plus Windows Task Scheduler and Linux systemd units.
-7. **Stage 12–14 (Performance, Security & Packaging):** Added latency benchmarks, Hypothesis property tests, AST `verify=True` enforcement, `.github/workflows/ci.yml`, `Dockerfile`, `docker-compose.yml`, `requirements.lock` (`90` pinned packages), and clean `ruff` checks.
-8. **Stage 15 (Technical Documentation Suite):** Generated and verified all 22 root `.md` deliverables directly against live AST, DuckDB schema, and test outputs.
+1. **Stages 0–2 (Baseline & Backup):** Created `backups/stage2_baseline_20261112_020708/` and `RESTORATION_MATRIX.md`.
+2. **Stages 3–4 (Schema, Channel & F-26 Rollover):** Migrated `wingo.duckdb` (`schema_version=2.0.0`, `mlops_schema_version=3.0.0`), fixed 17-digit midnight rollover ordering (`core/temporal.py`), and enforced channel isolation.
+3. **Stages 5–6 (Ingestion & Time Sync):** Added `MultiSourceIngestionManager`, `WinGoWebSocketClient`, `PersistentBoundedQueue` (SQLite WAL), `time_service/clock.py`, `WinGoDataFetcher`, and `run_poller.py`.
+4. **Stages 7–9 (24-Model ML/DL, GPU & MLOps):** Expanded `MODEL_CATALOG` to `24` families (including CUDA ResNet, TCN, RoPE Transformer, BiLSTM+Attention, MLP-Mixer, MultiTask BS+10D, TFGated, KAN-ODE, AE, VAE), Optuna/Grid/Random HPO, `evaluation_ledger`, Champion/Challenger/Rollback, passive Shadow scoring, and PSI/KS drift checks.
+5. **Stage 10–11 (Operations, FastAPI & UI):** Implemented `WatchdogManager`, `BackupDRManager`, RBAC (`users_rbac`), Notifications, `22` `PARAMETER_SPECS`, FastAPI (`api/server.py`, `44` app routes), Streamlit workspaces (`app.py`, `dashboard/`), and OS service templates.
+6. **Cloudflare Edge Gateway & Hardening:** Added `cloudflare/wingo-web/` Worker + SPA (`services/edge_publisher.py`, HMAC `/internal/publish`, KV public signal isolation, Turnstile, Firebase RS256 auth, CSP v3 nonces, SHA-384 SRI).
+7. **Engineering Audit & Refactoring Pass (`refactor/engineering-audit`):**
+   - **Runtime Isolation:** Made `get_db_path()` honor `WINGO_DB_PATH` everywhere, serialized DuckDB RO→RW fallbacks under `ipc_lock`, and isolated `pytest` fixtures from live DB/logs (`tests/conftest.py`).
+   - **Security & Data Integrity:** Fixed OWASP CSV sanitization, XLSX zip/row limits, HTML/LaTeX escaping bugs, tunnel IP/secret trust gates in `api/server.py`, SSRF URL validation, Telegram Markdown escaping/muting, and Worker CORS/rate-limit/JWKS caching boundaries.
+   - **Concurrency, ML Honesty & Recovery:** Added missing DuckDB indexes, batched telemetry writes, non-blocking supervisor restarts, `purge_gap=5` live holdout evaluation, vectorized ApEn, CUDA OOM fallbacks, `BackupDRManager` corrupt-DB pre-restore salvage, legacy v1 migration `big_small` derivation, `docker-compose.yml` `entrypoint: []`, separated dev requirements, and Node 24 CI action updates.
+   - **Documentation Sync:** Updated all `25` root `.md` files cleanly against verified code (`24` model families, `44` FastAPI routes, `15` active tables, `22` parameters, `304 passed` pytest specs across `59` modules, `12 passed` Worker specs).

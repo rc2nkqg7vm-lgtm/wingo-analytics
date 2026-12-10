@@ -1,7 +1,7 @@
 [project]
 name = "wingo-analytics"
 version = "3.0.0"
-description = "Unified time-synchronized ingestion, statistical audit, GPU/CUDA 18-model ML/DL benchmark, MLOps & operations platform"
+description = "Unified time-synchronized ingestion, statistical audit, GPU/CUDA 24-model ML/DL benchmark, MLOps & operations platform"
 requires-python = ">=3.12"
 dependencies = [
     "streamlit==1.66.1",
@@ -18,18 +18,15 @@ dependencies = [
     "pydantic==2.14.3",
     "httpx==0.28.1",
     "websockets==17.4",
-    "requests==2.34.2",
     "psutil==7.2.2",
     "nvidia-ml-py==13.615.71",
-    "prometheus-client==0.26.0",
     "scikit-learn==1.9.1",
     "xgboost==3.4.1",
     "lightgbm==4.7.0",
     "catboost==1.2.10",
     "optuna==5.0.0",
-    "sqlalchemy==2.1.8",
-    "alembic==1.20.1",
-    "matplotlib==3.11.2",
+    "torch==2.14.1",
+    "joblib==1.6.0",
 ]
 
 [project.optional-dependencies]

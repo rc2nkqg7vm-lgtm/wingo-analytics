@@ -1,7 +1,5 @@
-# Enterprise Production Docker Compose Configuration
+# Production Docker Compose Configuration
 # Supports GPU acceleration, isolated volumes, resource bounds, and health monitors
-
-version: '3.8'
 
 services:
   wingo-supervisor:

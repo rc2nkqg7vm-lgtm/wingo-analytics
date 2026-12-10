@@ -1,28 +1,18 @@
 # Model Evaluation, Calibration & MLOps Governance
 
 ## Evaluation, Drift, Champion/Challenger & Shadow Modules
-### `mlops/evaluation_ledger.py` (108 lines)
-- Class `EvaluationLedger` (L15): `__init__`, `record_benchmark_results`, `list_evaluations`
-### `mlops/registry.py` (172 lines)
-- Class `ModelRegistry` (L28): `__init__`, `register_model`, `get_model`, `list_models`, `promote_to_champion`, `rollback_to_model`, `get_champion`
-- Top-level functions: `compute_code_hash` (L15)
-### `mlops/champion_challenger.py` (83 lines)
-- Class `ChampionChallengerManager` (L10): `__init__`, `evaluate_challenger`, `promote_if_eligible`, `rollback`
-### `mlops/drift_monitor.py` (116 lines)
-- Class `DriftMonitor` (L39): `__init__`, `assess_dataframe_drift`, `get_history`
-- Top-level functions: `compute_psi` (L17)
-### `mlops/shadow_mode.py` (54 lines)
-- Class `ShadowEvaluator` (L15): `evaluate_shadow_pair`
-### `mlops/experiments.py` (185 lines)
-- Class `ExperimentManager` (L40): `__init__`, `run_hpo_study`, `_persist_trial`, `list_experiments`
-### `evaluation/holdout.py` (215 lines)
-- Top-level functions: `chronological_split` (L17), `compare_digit_distributions` (L54), `compare_big_small_rates` (L128), `run_holdout_evaluation` (L177)
-### `evaluation/stability.py` (157 lines)
-- Top-level functions: `sliding_chi_square` (L19), `sliding_big_small_balance` (L63), `overall_stability_score` (L103)
-### `evaluation/diagnostics.py` (182 lines)
-- Top-level functions: `compile_diagnostic_report` (L13), `_interpret_p` (L128), `sensitivity_summary` (L147)
+- `mlops/evaluation_ledger.py` — `EvaluationLedger` (`record_benchmark_results`, `list_evaluations`). Wired into both FastAPI `/api/v1/models/benchmark` and CLI `run_ml_analysis.py`.
+- `mlops/registry.py` — `ModelRegistry` (model versions, code/dataset hashes, single active champion enforcement, promotion, rollback).
+- `mlops/champion_challenger.py` — `ChampionChallengerManager` (`evaluate_challenger`, `promote_if_eligible`, `rollback`; enforces minimum eval sample size, ECE ceiling, and Brier improvement margin gates).
+- `mlops/drift_monitor.py` — `DriftMonitor`, `compute_psi` (Population Stability Index & KS drift checks).
+- `mlops/shadow_mode.py` — `ShadowEvaluator` (side-by-side non-intrusive shadow scoring).
+- `mlops/experiments.py` — `ExperimentManager` (Optuna/Grid/Random HPO trials).
+- `ml/conformal.py` — `SplitConformalClassifier` (distribution-free finite-sample prediction sets).
+- `evaluation/holdout.py` — `chronological_split`, `compare_digit_distributions`, `compare_big_small_rates`, `run_holdout_evaluation`.
+- `evaluation/stability.py` — `sliding_chi_square`, `sliding_big_small_balance`, `overall_stability_score`.
+- `evaluation/diagnostics.py` — `compile_diagnostic_report`, `_interpret_p`, `sensitivity_summary`.
 
 ## Calibration & Chronological Holdout Design
-- **Chronological Splitting (`ml/registry_models.py`, `evaluation/holdout.py`):** Partitions into `train`, `calibration` (`len(X_cal) >= 12`), and out-of-sample `holdout` folds with purge gaps so zero future leakage occurs.
-- **Probabilistic Metrics:** Accuracy, Precision, Recall, F1, Brier Score, Log Loss, Expected Calibration Error (ECE), and `N_eff` independence adjustment (`run_ml_analysis.py` baseline verification with `synthetic_rng(n=300)` measured `N_eff: 2.491 / 9`, Best Calibrated Brier Model: `CatBoost` `0.2311`).
-- **Lifecycle Governance (`mlops/champion_challenger.py`, `mlops/shadow_mode.py`, `mlops/drift_monitor.py`):** Manages candidate -> challenger -> champion promotions, instant rollback, passive shadow evaluation, and PSI/KS/ECE drift telemetry.
+- **Chronological Splitting (`ml/registry_models.py`, `ml/live_predictor.py`, `evaluation/holdout.py`):** Partitions sequences into `train | purge_gap | calibration | purge_gap | evaluation` so out-of-sample metrics and ensemble weights never leak calibration or test labels.
+- **Probabilistic Metrics:** Accuracy, Precision, Recall, F1, Brier Score, Log Loss, Expected Calibration Error (ECE), Wilson confidence intervals, and effective independent ensemble size `N_eff`.
+- **Null Reference Reporting:** Every evaluation records comparison against coin-flip (`0.50` Big/Small) and uniform (`0.10` digit) baselines.

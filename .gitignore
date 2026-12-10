@@ -48,6 +48,14 @@ exports/ml_reports/
 models/checkpoints/
 out_exports/
 docs/superpowers/
+.superpowers/
+
+# Cloudflare Worker build outputs & local secrets
+cloudflare/wingo-web/node_modules/
+cloudflare/wingo-web/.cloudflare/
+cloudflare/wingo-web/dist/
+cloudflare/wingo-web/.dev.vars*
+cloudflare/wingo-web/.env*
 
 # OS & Editor Files
 .DS_Store
