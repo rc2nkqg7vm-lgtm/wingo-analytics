@@ -68,7 +68,7 @@ Pytest markers in `pyproject.toml`: `slow`, `ui`, `benchmark`.
 
 ## Latest Verified Runs
 - **Ruff (`ruff check .`):** `All checks passed!` (exit `0`).
-- **Full Python Suite (`pytest tests --tb=short -q`):** `304 passed, 37 warnings in 202.26s` (`0` failed, `0` skipped; warnings from third-party `fastapi.testclient`, pandas `concat` `NaT`, and scikit-learn `LogisticRegression(..., n_jobs=4)` deprecations).
+- **Full Python Suite (`pytest tests --tb=short -q`):** `305 passed` (`0` failed, `0` skipped; warnings from third-party `fastapi.testclient`, pandas `concat` `NaT`, and scikit-learn `LogisticRegression(..., n_jobs=4)` deprecations).
 - **Cloudflare Edge Typecheck (`npm run typecheck`):** `0` errors across `16` files.
 - **Cloudflare Edge Tests (`npm run test`):** `12 passed` (`0` failed).
 - **Cloudflare Edge Build (`npm run build`):** Built cleanly with `integrity="sha384-..."` script and stylesheet hashes in `index.html`.

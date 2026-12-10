@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
 
 def test_features_temporal_and_hmm_handle_all_nan_and_invalid_inputs() -> None:
@@ -33,6 +34,7 @@ def test_features_temporal_and_hmm_handle_all_nan_and_invalid_inputs() -> None:
     assert res["active_regime"] in {"MOMENTUM", "ALTERNATION", "DIFFUSION"}
 
 
+@pytest.mark.benchmark
 def test_entropy_auditor_approximate_entropy_is_fast_and_accurate() -> None:
     from analytics.prng_cipher import EntropyAuditor
 
@@ -130,3 +132,21 @@ def test_mlops_registry_archives_old_champion_on_register(tmp_path: Path) -> Non
     champs = [r for r in rows if r["is_champion"] or r["stage"] == "champion"]
     assert len(champs) == 1
     assert champs[0]["version"] == "2.0"
+
+
+def test_live_predictor_empty_binary_models_falls_back_to_markov_without_zero_collapse(tmp_path: Path) -> None:
+    from core.ingest import make_synthetic_history, normalize_records
+    from core.validation import validate_records
+    from ml.live_predictor import LivePredictionEngine
+
+    raw = make_synthetic_history(120, seed=55, channel_id="synthetic_rng")
+    norm, _ = normalize_records(raw, default_channel_id="synthetic_rng")
+    clean, _, _ = validate_records(norm)
+    eng = LivePredictionEngine(prefer_gpu=False)
+    # Explicitly ensure binary_models and model_weights are empty (cold engine prior to fit_fast_preview)
+    eng.binary_models = {}
+    eng.model_weights = {}
+    res = eng.predict_multi_horizon(clean, steps=1)
+    n1 = res["next_1"]
+    assert 0.40 <= float(n1["predicted_size_prob"]) <= 0.65
+    assert "predicted_size" in n1 and "predicted_color" in n1

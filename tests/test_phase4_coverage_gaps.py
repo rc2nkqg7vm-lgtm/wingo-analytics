@@ -266,8 +266,15 @@ def test_alert_dispatcher_httpx_mock_fetcher_5xx_circuit_and_supervisor_mock(tmp
     assert ok is True
     assert sent_requests and "sendMessage" in sent_requests[0][0]
 
-    # 2. WinGoDataFetcher opens circuit breaker when sync fails repeatedly
+    # 2. WinGoDataFetcher opens circuit breaker when sync fails repeatedly, and preserves datetime _last_fetch_time on success
     ft = WinGoDataFetcher(mode="yaarwin", db_path=tmp_path / "ft.duckdb", queue_path=tmp_path / "q.sqlite", sync_clock=False)
+    sample_raw = make_synthetic_history(5, seed=99, channel_id="wingo_30s")
+    with patch.object(ft, "_fetch_yaarwin_data", return_value=sample_raw):
+        ok_res = ft.sync_latest_yaarwin(force=True)
+    assert ok_res["success"] is True
+    st = ft.get_status()
+    assert isinstance(st["last_fetch_time"], str) and "T" in st["last_fetch_time"]
+
     with patch.object(ft, "_fetch_yaarwin_data", side_effect=RuntimeError("HTTP 503 origin down")):
         fail_res = ft.sync_latest_yaarwin(force=True)
     assert fail_res["success"] is False

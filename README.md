@@ -317,7 +317,7 @@ pytest tests --tb=short -q
 
 Latest verified checks in `refactor/engineering-audit`:
 - **`ruff check .`**: `All checks passed!` (`0` errors).
-- **`pytest tests --tb=short -q`**: `304 passed` across `59` test modules (`0` failed, `0` skipped).
+- **`pytest tests --tb=short -q`**: `305 passed` across `59` test modules (`0` failed, `0` skipped).
 - **`cloudflare/wingo-web` (`npm run typecheck && npm run test && npm run build`)**: `0` TypeScript errors across `16` files, `12 passed` Vitest specs, and SHA-384 SRI verified bundle build.
 
 ---

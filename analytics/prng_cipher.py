@@ -159,12 +159,14 @@ class EntropyAuditor:
             if k <= 0:
                 return 0.0
             counts = np.zeros(k, dtype=np.float64)
-            # Tile columns in chunks of 256 so peak memory stays under ~2 MiB even at large N
+            # Evaluate per-coordinate 2D boolean masks to avoid allocating 3D (k, chunk, order) tensors
             chunk_sz = 256
             for start in range(0, k, chunk_sz):
                 block = windows[start : start + chunk_sz]
-                diffs = np.abs(windows[:, None, :] - block[None, :, :]).max(axis=2)
-                counts += np.sum(diffs <= threshold, axis=1)
+                match = np.abs(windows[:, 0:1] - block[:, 0][None, :]) <= threshold
+                for col in range(1, order):
+                    match &= np.abs(windows[:, col : col + 1] - block[:, col][None, :]) <= threshold
+                counts += np.sum(match, axis=1)
             probs = counts / float(k)
             valid = probs[probs > 0.0]
             return float(np.sum(np.log(valid)) / float(k))

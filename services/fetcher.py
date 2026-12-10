@@ -862,7 +862,7 @@ class WinGoDataFetcher:
             with self._lock:
                 self._sync_cache = dict(res)
                 self._sync_cache_mono = time.monotonic()
-                self._last_fetch_time = format_ist_timestamp(datetime.now(timezone.utc))
+                self._last_fetch_time = datetime.now(timezone.utc)
                 self._consecutive_failures = 0
                 if saved > 0:
                     self._rounds_fetched_count += int(saved)

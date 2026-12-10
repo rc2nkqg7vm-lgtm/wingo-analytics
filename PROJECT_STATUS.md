@@ -15,7 +15,7 @@
 | Process Supervisor & Health | Complete | `operations/supervisor.py` manages UI (`8501`), API (`8000`), Poller (`30s`) with non-blocking backoff & 24h scheduled backups; `scripts/health_check.py` CLI |
 | Cloudflare Edge & Firebase Auth | Complete | `cloudflare/wingo-web/` Worker + SPA: KV public signal snapshot, Turnstile, Firebase RS256 session cookies, CSRF origin guard, SHA-384 SRI & CSP v3 |
 | Security & Sanitization | Complete | OWASP formula sanitization (`exports/csv_export.py`), tunnel-secret IP gating (`api/server.py`), SSRF validation (`operations/parameters.py`), HTML/LaTeX escaping |
-| Verification | Verified | `ruff check .` clean; `pytest tests --tb=short -q` (`304 passed, 0 failed`); Cloudflare `typecheck` (`0` errors), `vp test` (`12 passed`), `cf build` SRI check |
+| Verification | Verified | `ruff check .` clean; `pytest tests --tb=short -q` (`305 passed, 0 failed`); Cloudflare `typecheck` (`0` errors), `vp test` (`12 passed`), `cf build` SRI check |
 
 ## Known Limitations
 - Upstream live YaarWin ingestion requires outbound connectivity to third-party endpoints.

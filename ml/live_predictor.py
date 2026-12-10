@@ -1604,7 +1604,7 @@ class LivePredictionEngine:
                     }
                 )
 
-            p_big_models = weighted_big / max(1e-9, total_w)
+            p_big_models = (weighted_big / total_w) if total_w > 0.0 else float(np.clip(p_mk_ref, 0.05, 0.95))
 
             # Condition on Latent Regime to eliminate Gambler's Fallacy streak inversion
             last_size_val = 1 if nums_hist[-1] >= 5 else 0
