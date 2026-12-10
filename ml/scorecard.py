@@ -52,8 +52,8 @@ class PredictionScorecardLedger:
     _instance: Optional["PredictionScorecardLedger"] = None
     _lock = threading.RLock()
 
-    def __init__(self, storage_path: Path = SCORECARD_PATH) -> None:
-        self.storage_path = Path(storage_path)
+    def __init__(self, storage_path: Optional[Path] = None) -> None:
+        self.storage_path = Path(storage_path) if storage_path is not None else SCORECARD_PATH
         self._predictions: dict[str, dict[str, Any]] = {}
         self._settled_audits: dict[str, dict[str, Any]] = {}
         self._last_loaded_mtime: float = 0.0

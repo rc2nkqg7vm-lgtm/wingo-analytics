@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import List, Optional
 
 logger = logging.getLogger("wingo_paper_trader")
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LEDGER_PATH = _PROJECT_ROOT / "data" / "paper_trading_ledger.json"
+LEDGER_PATH = DEFAULT_LEDGER_PATH
 
 
 @dataclass
@@ -54,7 +57,7 @@ class PaperTradingEngine:
         self.initial_balance = float(initial_balance)
         self.balance = float(initial_balance)
         self.unit_size = float(unit_size)
-        self.ledger_path = ledger_path or Path("data/paper_trading_ledger.json")
+        self.ledger_path = Path(ledger_path) if ledger_path is not None else LEDGER_PATH
 
         self._rw_lock = threading.RLock()
         self.trades: List[PaperTradeRecord] = []

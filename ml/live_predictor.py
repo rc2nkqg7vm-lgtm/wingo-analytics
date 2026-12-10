@@ -2098,34 +2098,36 @@ class LivePredictionEngine:
         return res
 
 
-def save_live_forecast_snapshot(payload: dict[str, Any], path: Path = LIVE_FORECAST_JSON) -> Path:
+def save_live_forecast_snapshot(payload: dict[str, Any], path: Optional[Path] = None) -> Path:
     """Persist live forecast & GPU report atomically so FastAPI and UI read zero-lag JSON."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f"{path.stem}_{os.getpid()}_{threading.get_ident()}_{time.time_ns()}.tmp"
+    target = Path(path) if path is not None else LIVE_FORECAST_JSON
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f"{target.stem}_{os.getpid()}_{threading.get_ident()}_{time.time_ns()}.tmp"
     text = json.dumps(payload, indent=2, default=str)
     try:
         tmp.write_text(text, encoding="utf-8")
         for attempt in range(10):
             try:
-                tmp.replace(path)
-                return path
+                tmp.replace(target)
+                return target
             except PermissionError:
                 time.sleep(0.015 * (attempt + 1))
             except Exception as rep_err:
-                logger.warning("Atomic forecast replace failed (%s): %s", path.name, rep_err)
+                logger.warning("Atomic forecast replace failed (%s): %s", target.name, rep_err)
                 break
-        logger.warning("Could not atomically replace %s after retries; keeping prior snapshot intact.", path.name)
+        logger.warning("Could not atomically replace %s after retries; keeping prior snapshot intact.", target.name)
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
-    return path
+    return target
 
 
-def load_live_forecast_snapshot(path: Path = LIVE_FORECAST_JSON) -> Optional[dict[str, Any]]:
-    if not path.exists():
+def load_live_forecast_snapshot(path: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    target = Path(path) if path is not None else LIVE_FORECAST_JSON
+    if not target.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(target.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
     except Exception:
         return None

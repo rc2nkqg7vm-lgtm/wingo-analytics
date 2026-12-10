@@ -133,7 +133,7 @@ def _release_ipc_lock(fd: Optional[int]) -> None:
 def _resolve_target_path(db_path: Optional[str | Path]) -> Path:
     """Resolve explicit path or default workspace database path."""
     if db_path is None:
-        return _DB_PATH
+        return get_db_path()
     raw = str(db_path).strip()
     if raw == ":memory:":
         return Path(":memory:")
@@ -145,6 +145,7 @@ def _connect_with_retry(
     *,
     read_only: bool = False,
     timeout: float = 8.0,
+    allow_rw_fallback: bool = True,
 ) -> duckdb.DuckDBPyConnection:
     """Open a DuckDB connection with bounded retry backoff on transient OS file locks."""
     if str(target_path) != ":memory:" and not read_only:
@@ -159,13 +160,21 @@ def _connect_with_retry(
                     return duckdb.connect(str(target_path), read_only=True)
                 except duckdb.ConnectionException as conn_exc:
                     if "different configuration" in str(conn_exc).lower():
-                        # The database was already opened in this process (or another) as read_only=False.
-                        # Connecting with the existing configuration satisfies the query cleanly.
-                        return duckdb.connect(str(target_path), read_only=False)
+                        if allow_rw_fallback:
+                            # Same-process writer already holds target open RW; satisfy read via RW.
+                            return duckdb.connect(str(target_path), read_only=False)
+                        raise
                     raise
             return duckdb.connect(str(target_path))
         except Exception as exc:
             last_exc = exc
+            if (
+                read_only
+                and not allow_rw_fallback
+                and isinstance(exc, duckdb.ConnectionException)
+                and "different configuration" in str(exc).lower()
+            ):
+                raise
             if not is_duckdb_lock_error(exc) or time.monotonic() >= deadline:
                 raise
             time.sleep(min(delay, max(0.02, deadline - time.monotonic())))
@@ -223,12 +232,10 @@ def scoped_connection(
     if read_only and not is_mem and not target.exists():
         raise FileNotFoundError(f"DuckDB file does not exist: {target}")
 
-    if read_only or is_mem:
-        # Read-only queries do not need an exclusive advisory byte lock.
-        # DuckDB engine natively supports concurrent readers.
+    if is_mem:
         conn: Optional[duckdb.DuckDBPyConnection] = None
         try:
-            conn = _connect_with_retry(target, read_only=read_only, timeout=timeout)
+            conn = _connect_with_retry(target, read_only=False, timeout=timeout)
             yield conn
         finally:
             if conn is not None:
@@ -236,23 +243,44 @@ def scoped_connection(
                     conn.close()
                 except duckdb.Error as exc:
                     _logger.warning("Failed closing DuckDB connection for '%s': %s", target, exc)
-    else:
-        # Mutating writer connections acquire the cross-process IPC advisory lock
-        with ipc_lock(target, timeout=timeout):
-            conn = None
+        return
+
+    if read_only:
+        conn = None
+        try:
+            conn = _connect_with_retry(target, read_only=True, timeout=timeout, allow_rw_fallback=False)
+        except duckdb.ConnectionException as exc:
+            if "different configuration" not in str(exc).lower():
+                raise
+        else:
             try:
-                conn = _connect_with_retry(target, read_only=False, timeout=timeout)
                 yield conn
             finally:
-                if conn is not None:
-                    try:
-                        conn.close()
-                    except duckdb.Error as exc:
-                        _logger.warning("Failed closing DuckDB connection for '%s': %s", target, exc)
+                try:
+                    conn.close()
+                except duckdb.Error as close_exc:
+                    _logger.warning("Failed closing DuckDB connection for '%s': %s", target, close_exc)
+            return
+
+    # Mutating connections (and read_only fallback on same-process RW handle) serialize via IPC lock.
+    with ipc_lock(target, timeout=timeout):
+        conn = None
+        try:
+            conn = _connect_with_retry(target, read_only=False, timeout=timeout)
+            yield conn
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except duckdb.Error as exc:
+                    _logger.warning("Failed closing DuckDB connection for '%s': %s", target, exc)
 
 
 def get_db_path() -> Path:
-    """Return the absolute path to the project DuckDB database file."""
+    """Return the active DuckDB path, honoring WINGO_DB_PATH when set."""
+    env_override = os.environ.get("WINGO_DB_PATH", "").strip()
+    if env_override:
+        return Path(env_override).resolve()
     return _DB_PATH
 
 

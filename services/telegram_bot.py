@@ -20,6 +20,10 @@ from typing import Any, Optional
 
 logger = logging.getLogger("wingo_telegram_bot")
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_BOT_LOCK_PATH = _PROJECT_ROOT / "data" / "telegram_bot.lock"
+BOT_LOCK_PATH = DEFAULT_BOT_LOCK_PATH
+
 _BOT_SERVICE: Optional[TelegramBotService] = None
 _BOT_SERVICE_LOCK = threading.Lock()
 
@@ -375,7 +379,7 @@ class TelegramBotService:
 
     def _run_loop(self) -> None:
         """Main polling daemon loop protected by single-instance file lock."""
-        lock_file_path = Path("data/telegram_bot.lock")
+        lock_file_path = BOT_LOCK_PATH
         lock_file_path.parent.mkdir(parents=True, exist_ok=True)
         lock_fd = None
         is_windows = sys.platform == "win32"

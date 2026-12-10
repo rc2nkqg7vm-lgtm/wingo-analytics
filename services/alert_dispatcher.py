@@ -23,7 +23,9 @@ from typing import Any, Optional, Tuple
 
 logger = logging.getLogger("wingo_alert_dispatcher")
 
-CONFIG_PATH = Path("data/notifications_config.json")
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = _PROJECT_ROOT / "data" / "notifications_config.json"
+CONFIG_PATH = DEFAULT_CONFIG_PATH
 _CONFIG_LOCK = threading.RLock()
 
 DEFAULT_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
