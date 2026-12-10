@@ -6,6 +6,8 @@ from typing import BinaryIO, Optional
 
 import pandas as pd
 
+from core.config import BIG_SMALL_BY_NUMBER, COLOURS_BY_NUMBER
+
 ALIASES: dict[str, set[str]] = {
     "channel_id": {"channel_id", "channel", "type_id", "game_type", "table_id"},
     "period": {"period", "period_id", "issue", "issue_no", "round", "round_id", "serial", "serial_no"},
@@ -16,6 +18,17 @@ ALIASES: dict[str, set[str]] = {
 }
 
 VALID_COLOUR_TOKENS: tuple[str, ...] = ("red", "green", "violet")
+MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+_FORMULA_PREFIX_RE = re.compile(r"^[=+\-@\t\r]")
+
+
+def sanitize_spreadsheet_cell(value: object) -> object:
+    """Neutralize leading spreadsheet formula triggers on untrusted string cells."""
+    if not isinstance(value, str):
+        return value
+    if value and _FORMULA_PREFIX_RE.match(value):
+        return f"'{value}"
+    return value
 
 
 def _clean_header(value: object) -> str:
@@ -67,30 +80,124 @@ def _canonicalize_columns(frame: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _clean_period_cell(raw_value: object) -> object:
+    """Clean whitespace, leading '#', and Excel '.0' tails from period IDs."""
+    if raw_value is None or pd.isna(raw_value):
+        return pd.NA
+    text = str(raw_value).strip()
+    if not text or text.lower() in {"nan", "none", "<na>"}:
+        return pd.NA
+    if text.startswith("#"):
+        text = text[1:].strip()
+    if re.fullmatch(r"\d+\.0+", text):
+        text = text.split(".", 1)[0]
+    return text or pd.NA
+
+
+def _extract_digit_cell(raw_value: object) -> Optional[int]:
+    """Parse messy digit cells ('#0', '7.0', 'digit 5') while rejecting negatives or >9."""
+    if raw_value is None or pd.isna(raw_value):
+        return None
+    if isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool):
+        try:
+            fval = float(raw_value)
+        except (TypeError, ValueError):
+            return None
+        if fval.is_integer() and 0 <= int(fval) <= 9:
+            return int(fval)
+        return None
+    text = str(raw_value).strip()
+    if not text or text.lower() in {"nan", "none", "<na>"}:
+        return None
+    if text.startswith("-"):
+        return None
+    cleaned = text.lstrip("#").strip()
+    if re.fullmatch(r"\d+\.0+", cleaned):
+        cleaned = cleaned.split(".", 1)[0]
+    if re.fullmatch(r"\d+", cleaned):
+        val = int(cleaned)
+        return val if 0 <= val <= 9 else None
+    matches = re.findall(r"(?<![\d\-])\d+(?![\d])", cleaned)
+    if len(matches) == 1:
+        val = int(matches[0])
+        return val if 0 <= val <= 9 else None
+    return None
+
+
+def _normalize_big_small_cell(raw_value: object) -> tuple[Optional[str], object, bool]:
+    """Normalize messy Big/Small values while preserving raw value and invalid-flag."""
+    if raw_value is None or pd.isna(raw_value):
+        return None, pd.NA, False
+    text = str(raw_value).strip()
+    low = text.lower()
+    if not text or low in {"nan", "none", "<na>"}:
+        return None, pd.NA, False
+    token = re.split(r"[\s(/|,]+", low, maxsplit=1)[0].strip()
+    if token in {"b", "big", "large", "hi", "high"}:
+        return "Big", text, False
+    if token in {"s", "small", "lo", "low"}:
+        return "Small", text, False
+    return None, text, True
+
+
+def infer_channel_from_filename(filename: str) -> str:
+    """Infer WinGo channel ID cleanly from an uploaded filename."""
+    low = str(filename or "").lower()
+    for pat, ch in (
+        (r"(?:^|[_\-\s])1m(?:in)?(?:$|[_\-\s.])", "wingo_1m"),
+        (r"(?:^|[_\-\s])3m(?:in)?(?:$|[_\-\s.])", "wingo_3m"),
+        (r"(?:^|[_\-\s])5m(?:in)?(?:$|[_\-\s.])", "wingo_5m"),
+        (r"(?:^|[_\-\s])30s(?:ec)?(?:$|[_\-\s.])", "wingo_30s"),
+    ):
+        if re.search(pat, low):
+            return ch
+    return "wingo_30s"
+
+
+_COLOUR_ALIASES: dict[str, str] = {
+    "r": "red",
+    "red": "red",
+    "🔴": "red",
+    "g": "green",
+    "green": "green",
+    "🟢": "green",
+    "v": "violet",
+    "violet": "violet",
+    "purple": "violet",
+    "🟣": "violet",
+}
+
+
 def _normalize_colour_cell(raw_value: object) -> tuple[str, list[str]]:
-    """Normalize valid colour tokens ('red', 'green', 'violet') and report invalid ones."""
+    """Normalize messy colour tokens ('R', 'G', '🔴 + 🟣', 'red|violet') and flag unknown ones."""
     if raw_value is None or (isinstance(raw_value, float) and pd.isna(raw_value)) or pd.isna(raw_value):
         return "", []
     text = str(raw_value).strip().lower()
     if not text or text in {"nan", "none", "<na>"}:
         return "", []
-    raw_tokens = [tok.strip() for tok in re.split(r"[|,;/+&]+", text) if tok.strip()]
+    raw_tokens = [tok.strip() for tok in re.split(r"[|,;/+&\s]+", text) if tok.strip()]
     valid: list[str] = []
     invalid: list[str] = []
     for tok in raw_tokens:
-        if tok in VALID_COLOUR_TOKENS:
-            if tok not in valid:
-                valid.append(tok)
+        canon = _COLOUR_ALIASES.get(tok)
+        if canon:
+            if canon not in valid:
+                valid.append(canon)
         else:
             invalid.append(tok)
     canonical_order = [c for c in VALID_COLOUR_TOKENS if c in valid]
     return "|".join(canonical_order), invalid
 
 
-def read_uploaded_file(uploaded_file: BinaryIO, filename: str) -> pd.DataFrame:
-    """Read CSV, Excel, or Parquet content from an uploaded binary stream."""
+def read_uploaded_file(uploaded_file: BinaryIO, filename: str, *, max_bytes: int = MAX_UPLOAD_BYTES) -> pd.DataFrame:
+    """Read CSV, Excel, or Parquet content from an uploaded binary stream with size limits."""
     suffix = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
-    content = uploaded_file.read()
+    try:
+        content = uploaded_file.read(max_bytes + 1)
+    except TypeError:
+        content = uploaded_file.read()
+    if len(content) > max_bytes:
+        raise ValueError(f"Uploaded file exceeds maximum allowed size ({max_bytes // (1024 * 1024)} MB).")
     if hasattr(uploaded_file, "seek"):
         uploaded_file.seek(0)
     if suffix in {"xlsx", "xls"}:
@@ -101,7 +208,39 @@ def read_uploaded_file(uploaded_file: BinaryIO, filename: str) -> pd.DataFrame:
         frame = pd.read_parquet(io.BytesIO(content))
     else:
         raise ValueError("Supported formats are .csv, .xlsx, .xls, and .parquet")
-    return _canonicalize_columns(frame)
+    canonical = _canonicalize_columns(frame)
+    for col in canonical.columns:
+        if canonical[col].dtype == object or str(canonical[col].dtype) == "string":
+            if col not in {"number", "timestamp"}:
+                canonical[col] = canonical[col].map(sanitize_spreadsheet_cell)
+    return canonical
+
+
+_CANONICAL_COLOUR_FAST: dict[str, str] = {
+    "red": "red",
+    "green": "green",
+    "violet": "violet",
+    "red|violet": "red|violet",
+    "green|violet": "green|violet",
+    "r": "red",
+    "g": "green",
+    "v": "violet",
+    "🔴": "red",
+    "🟢": "green",
+    "🟣": "violet",
+}
+_BS_FAST_MAP: dict[str, str] = {
+    "b": "Big",
+    "big": "Big",
+    "large": "Big",
+    "hi": "Big",
+    "high": "Big",
+    "s": "Small",
+    "small": "Small",
+    "lo": "Small",
+    "low": "Small",
+}
+_DERIVED_COLOUR_BY_NUMBER: dict[int, str] = {k: "|".join(v) for k, v in COLOURS_BY_NUMBER.items()}
 
 
 def normalize_records(
@@ -117,8 +256,15 @@ def normalize_records(
     if "number" not in frame.columns:
         raise ValueError("A number/digit column is required.")
 
-    raw_period = frame["period"].astype("string").str.strip()
-    frame["period"] = raw_period.where(raw_period.notna() & raw_period.ne(""), pd.NA)
+    frame["_raw_period"] = frame["period"].astype("string")
+    raw_period = frame["_raw_period"].str.strip()
+    non_empty_p = raw_period.notna() & raw_period.ne("") & ~raw_period.str.lower().isin(["nan", "none", "<na>"])
+    cleaned_p = raw_period.where(non_empty_p, pd.NA)
+    messy_p_mask = cleaned_p.notna() & (cleaned_p.str.startswith("#") | cleaned_p.str.contains(".", regex=False))
+    if messy_p_mask.any():
+        cleaned_p = cleaned_p.copy()
+        cleaned_p.loc[messy_p_mask] = cleaned_p.loc[messy_p_mask].map(_clean_period_cell)
+    frame["period"] = cleaned_p.astype("string")
 
     if "channel_id" in frame.columns:
         raw_ch = frame["channel_id"].astype("string").str.strip()
@@ -134,36 +280,85 @@ def normalize_records(
             inferred = inferred.where(~p_str.str.startswith("SIM-"), "simulation_fallback")
             frame["channel_id"] = inferred
 
+    frame["_raw_number"] = frame["number"].astype("string")
     numeric = pd.to_numeric(frame["number"], errors="coerce")
     valid_int = numeric.notna() & (numeric % 1 == 0) & numeric.between(0, 9)
-    frame["number"] = numeric.where(valid_int).astype("Int64")
+    digits_series = numeric.where(valid_int).astype("Int64")
+    fallback_num_mask = digits_series.isna() & numeric.isna() & frame["_raw_number"].notna()
+    if fallback_num_mask.any():
+        for idx in frame.index[fallback_num_mask]:
+            d = _extract_digit_cell(frame.at[idx, "number"])
+            if d is not None:
+                digits_series.at[idx] = d
+    frame["number"] = digits_series
+    valid_digit_mask = frame["number"].notna()
 
     if "big_small" not in frame.columns:
         frame["_raw_big_small"] = pd.NA
-        frame["big_small"] = pd.NA
-        notes.append("No Big/Small column found; only number-level analyses are available.")
+        derived_bs = frame["number"].map(BIG_SMALL_BY_NUMBER).astype("object")
+        derived_bs = derived_bs.where(valid_digit_mask, pd.NA)
+        frame["big_small"] = derived_bs
+        auto_bs = int(valid_digit_mask.sum())
+        if auto_bs > 0:
+            notes.append(f"Auto-derived missing Big/Small values for {auto_bs} row(s) from canonical WinGo digit rules.")
     else:
         raw_bs_clean = frame["big_small"].astype("string").str.strip()
         raw_bs_lower = raw_bs_clean.str.lower()
         non_empty_bs = raw_bs_clean.notna() & raw_bs_lower.ne("") & ~raw_bs_lower.isin(["nan", "none", "<na>"])
-        unknown = non_empty_bs & ~raw_bs_lower.isin(["big", "small"])
-        if unknown.any():
-            notes.append(f"{int(unknown.sum())} unrecognized Big/Small value(s) were flagged and excluded from Big/Small analysis.")
-        frame["_raw_big_small"] = raw_bs_clean.where(non_empty_bs, pd.NA)
-        frame["big_small"] = raw_bs_lower.map({"big": "Big", "small": "Small"})
+        mapped_bs = raw_bs_lower.map(_BS_FAST_MAP).astype("object")
+        raw_bs_col = raw_bs_clean.where(non_empty_bs, pd.NA).astype("object")
+        needs_bs_fallback = non_empty_bs & mapped_bs.isna()
+        unknown_bs_count = 0
+        if needs_bs_fallback.any():
+            for idx in frame.index[needs_bs_fallback]:
+                canon_bs, raw_bs_txt, is_unk = _normalize_big_small_cell(frame.at[idx, "big_small"])
+                raw_bs_col.at[idx] = raw_bs_txt
+                if is_unk:
+                    unknown_bs_count += 1
+                elif canon_bs is not None:
+                    mapped_bs.at[idx] = canon_bs
+        if unknown_bs_count > 0:
+            notes.append(f"{unknown_bs_count} unrecognized Big/Small value(s) were flagged and excluded from Big/Small analysis.")
+        frame["_raw_big_small"] = raw_bs_col
+        derive_bs_mask = valid_digit_mask & mapped_bs.isna() & raw_bs_col.isna()
+        if derive_bs_mask.any():
+            mapped_bs.loc[derive_bs_mask] = frame.loc[derive_bs_mask, "number"].map(BIG_SMALL_BY_NUMBER)
+            notes.append(f"Auto-derived missing Big/Small values for {int(derive_bs_mask.sum())} row(s) from canonical WinGo digit rules.")
+        frame["big_small"] = mapped_bs
 
     if "colors" not in frame.columns:
-        frame["colors"] = ""
+        frame["_raw_colors"] = ""
         frame["_invalid_color_tokens"] = ""
-        notes.append("No colour column found; colour analysis is unavailable.")
+        derived_col = frame["number"].map(_DERIVED_COLOUR_BY_NUMBER).fillna("").astype(str)
+        frame["colors"] = derived_col
+        auto_col = int(valid_digit_mask.sum())
+        if auto_col > 0:
+            notes.append(f"Auto-derived missing Colour values for {auto_col} row(s) from canonical WinGo digit rules.")
     else:
-        parsed_pairs = [_normalize_colour_cell(val) for val in frame["colors"].tolist()]
-        frame["colors"] = [p[0] for p in parsed_pairs]
-        invalid_tokens = ["|".join(p[1]) for p in parsed_pairs]
-        frame["_invalid_color_tokens"] = invalid_tokens
-        bad_rows = sum(1 for tok in invalid_tokens if tok)
+        raw_col_str = frame["colors"].astype("string").fillna("")
+        frame["_raw_colors"] = raw_col_str
+        col_low = raw_col_str.str.strip().str.lower()
+        non_empty_col = col_low.ne("") & ~col_low.isin(["nan", "none", "<na>"])
+        fast_col = col_low.map(_CANONICAL_COLOUR_FAST)
+        out_col = fast_col.fillna("")
+        invalid_col = pd.Series("", index=frame.index, dtype="object")
+        needs_col_fallback = non_empty_col & fast_col.isna()
+        if needs_col_fallback.any():
+            for idx in frame.index[needs_col_fallback]:
+                c_val, inv_list = _normalize_colour_cell(raw_col_str.at[idx])
+                out_col.at[idx] = c_val
+                if inv_list:
+                    invalid_col.at[idx] = "|".join(inv_list)
+        bad_rows = int(invalid_col.ne("").sum())
         if bad_rows > 0:
             notes.append(f"{bad_rows} row(s) contained unrecognized colour token(s) outside {{red, green, violet}}.")
+        derive_col_mask = valid_digit_mask & out_col.eq("") & invalid_col.eq("")
+        if derive_col_mask.any():
+            out_col = out_col.copy()
+            out_col.loc[derive_col_mask] = frame.loc[derive_col_mask, "number"].map(_DERIVED_COLOUR_BY_NUMBER)
+            notes.append(f"Auto-derived missing Colour values for {int(derive_col_mask.sum())} row(s) from canonical WinGo digit rules.")
+        frame["colors"] = out_col.tolist()
+        frame["_invalid_color_tokens"] = invalid_col.tolist()
 
     if "timestamp" in frame.columns:
         raw_ts = frame["timestamp"].astype("string").str.strip()

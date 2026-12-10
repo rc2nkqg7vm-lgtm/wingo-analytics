@@ -30,6 +30,7 @@ from operations.process_control import (
     unregister_active_fetcher,
     unregister_process,
 )
+from services.edge_publisher import load_project_env_file
 from services.fetcher import WinGoDataFetcher
 from time_service.clock import format_ist_timestamp
 
@@ -114,6 +115,7 @@ class LivePredictionWorker:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    load_project_env_file()
     parser = argparse.ArgumentParser(description="WinGo Analytics standalone live ingestion poller")
     parser.add_argument("--mode", default="yaarwin", choices=["yaarwin", "http", "simulation"])
     parser.add_argument("--interval", type=float, default=30.0)

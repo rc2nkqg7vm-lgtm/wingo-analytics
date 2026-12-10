@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime, timezone
+import hmac
 import json
 import logging
 import math
@@ -35,6 +36,7 @@ from analytics.probability import entropy_analysis
 from analytics.randomness import binomial_balance, chi_square_uniformity
 from analytics.sequences import runs_test
 from compute.gpu_manager import GPUComputeManager, get_gpu_compute_manager
+from core.security import sanitize_log_message
 from database.connection import get_db_path, scoped_connection
 from database.repository import compute_dataframe_sha256, load_all_records
 from database.schema import initialize_schema
@@ -49,6 +51,8 @@ from operations.notifications import NotificationManager
 from operations.parameters import PARAMETER_SPECS, ParameterManager
 from operations.process_control import get_system_processes_status, register_process, stop_all_processes
 from operations.watchdog import WatchdogManager
+from services.alert_dispatcher import AlertDispatcher
+from services.edge_publisher import build_sanitized_public_snapshot, load_project_env_file
 from services.fetcher import WinGoDataFetcher, get_fetcher
 from services.live_trainer import ContinuousLiveTrainer, get_live_trainer
 from services.system_monitor import (
@@ -97,6 +101,31 @@ class LiveTrainingStartPayload(BaseModel):
     auto_learn: bool = True
     prefer_gpu: bool = True
     run_immediate: bool = True
+
+
+class TelegramTogglePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+class TelegramModePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: str = Field(..., min_length=1, max_length=32)
+
+
+def _telegram_status_snapshot(disp: AlertDispatcher) -> dict[str, Any]:
+    """Return non-secret Telegram broadcast status for privileged operators."""
+    endpoints = [disp.chat_id] + [x for x in disp.extra_chats if x and x != disp.chat_id]
+    active_endpoints = [x for x in endpoints if x]
+    return {
+        "enabled": disp.is_enabled(),
+        "mode": disp.get_mode(),
+        "channel_title": disp.channel_title or "WinGo Live Signals",
+        "endpoints_count": len(active_endpoints),
+        "last_dispatched_period": disp.get_last_dispatched_period() or "",
+        "bot_handle": "@MyWinGoSniperBot",
+        "timezone": IST_DISPLAY_LABEL,
+    }
 
 
 class _SlidingRateLimiter:
@@ -154,6 +183,36 @@ def _serialize_records(df: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _extract_verified_client_key(request: Request, tunnel_secret: str) -> tuple[str, bool, bool]:
+    """Return (rate_limit_key, has_proxy_headers, tunnel_authorized) without allowing header spoofing."""
+    client_host = request.client.host if request.client else "unknown"
+    proxy_headers = (
+        "cf-connecting-ip",
+        "cf-ray",
+        "x-forwarded-for",
+        "forwarded",
+        "cf-access-jwt-assertion",
+    )
+    has_proxy_hdr = any(bool(request.headers.get(h)) for h in proxy_headers)
+    if not has_proxy_hdr:
+        return client_host, False, True
+
+    if tunnel_secret:
+        provided = request.headers.get("X-WinGo-Tunnel-Secret", "")
+        if not provided or not hmac.compare_digest(provided, tunnel_secret):
+            return f"untrusted:{client_host}", True, False
+        cf_ip = (request.headers.get("CF-Connecting-IP") or "").strip()
+        xff = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return (cf_ip or xff or client_host), True, True
+
+    if os.environ.get("WINGO_TRUST_CF_HEADERS", "0") == "1":
+        cf_ip = (request.headers.get("CF-Connecting-IP") or "").strip()
+        xff = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return (cf_ip or xff or client_host), True, True
+
+    return f"proxied:{client_host}", True, True
+
+
 def create_app(
     *,
     db_path: Optional[str | Path] = None,
@@ -188,18 +247,31 @@ def create_app(
     wd.register_component("api", stall_timeout_seconds=120.0)
     wd.register_component("database", stall_timeout_seconds=120.0)
 
+    hardened_mode = os.environ.get("WINGO_PUBLIC_HARDENED", "0") == "1"
+    tunnel_secret = os.environ.get("WINGO_TUNNEL_SHARED_SECRET", "")
+
     api = FastAPI(
         title="WinGo Live AI, GPU & Statistical Research API",
         version="5.0.0",
         description="Live Next-1/Next-10 AI/GPU/Markov forecasting, time-synchronized IST ingestion, 24-family ML/DL benchmark & process control API.",
+        docs_url=None if hardened_mode else "/docs",
+        redoc_url=None if hardened_mode else "/redoc",
+        openapi_url=None if hardened_mode else "/openapi.json",
     )
 
     @api.middleware("http")
     async def _security_and_telemetry_middleware(request: Request, call_next: Any) -> Response:
         t0 = time.perf_counter()
         cid = request.headers.get("X-Correlation-ID") or new_correlation_id()
-        client_host = request.client.host if request.client else "unknown"
-        if not request.url.path.startswith("/health") and not limiter.allow(client_host):
+        rate_key, has_proxy_hdr, tunnel_authorized = _extract_verified_client_key(request, tunnel_secret)
+        if has_proxy_hdr and not tunnel_authorized:
+            return Response(
+                content='{"detail":"Untrusted proxy tunnel credentials"}',
+                status_code=403,
+                media_type="application/json",
+                headers={"X-Correlation-ID": cid},
+            )
+        if not request.url.path.startswith("/health") and not limiter.allow(rate_key):
             return Response(
                 content='{"detail":"Rate limit exceeded"}',
                 status_code=429,
@@ -239,7 +311,15 @@ def create_app(
             if hasattr(params, "refresh_if_stale"):
                 params.refresh_if_stale()
             client_host = request.client.host if request.client else "unknown"
-            is_local = client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+            _, has_proxy_hdr, tunnel_authorized = _extract_verified_client_key(request, tunnel_secret)
+            if has_proxy_hdr and not tunnel_authorized:
+                raise HTTPException(status_code=403, detail="Untrusted proxy tunnel credentials.")
+            cur_hardened = os.environ.get("WINGO_PUBLIC_HARDENED", "0") == "1" or hardened_mode
+            is_local = (
+                not cur_hardened
+                and not has_proxy_hdr
+                and client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+            )
             auth_req = bool(params.get("operations", "auth_required")) or not is_local
             if token:
                 ident = rbac.authenticate_token(token)
@@ -349,7 +429,11 @@ def create_app(
         }
 
     @api.get("/metrics", response_class=PlainTextResponse)
-    def prometheus_metrics() -> str:
+    def prometheus_metrics(request: Request, token: Optional[str] = Depends(_extract_token)) -> str:
+        _, has_proxy_hdr, _ = _extract_verified_client_key(request, tunnel_secret)
+        cur_hardened = os.environ.get("WINGO_PUBLIC_HARDENED", "0") == "1" or hardened_mode
+        if cur_hardened or has_proxy_hdr:
+            _auth_dependency("Viewer")(request=request, token=token)
         return render_prometheus_metrics()
 
     # ------------------------------------------------------------------
@@ -778,6 +862,68 @@ def create_app(
         rbac.log_audit_event(actor=actor["username"], role=actor["role"], action="system_stop_all", resource="/api/v1/system/stop-all", status="ok")
         return res
 
+    @api.get("/api/v1/telegram/status")
+    def api_telegram_status(_u: dict = Depends(_auth_dependency("Viewer"))) -> dict[str, Any]:
+        return _telegram_status_snapshot(AlertDispatcher())
+
+    @api.post("/api/v1/telegram/toggle")
+    def api_telegram_toggle(
+        payload: TelegramTogglePayload,
+        actor: dict = Depends(_auth_dependency("Operator")),
+    ) -> dict[str, Any]:
+        disp = AlertDispatcher()
+        disp.set_enabled(payload.enabled)
+        res = _telegram_status_snapshot(disp)
+        rbac.log_audit_event(actor=actor["username"], role=actor["role"], action="telegram_toggle", resource="/api/v1/telegram/toggle", status="ok", details={"enabled": res["enabled"]})
+        return res
+
+    @api.post("/api/v1/telegram/mode")
+    def api_telegram_mode(
+        payload: TelegramModePayload,
+        actor: dict = Depends(_auth_dependency("Operator")),
+    ) -> dict[str, Any]:
+        disp = AlertDispatcher()
+        disp.set_mode(payload.mode)
+        res = _telegram_status_snapshot(disp)
+        rbac.log_audit_event(actor=actor["username"], role=actor["role"], action="telegram_mode", resource="/api/v1/telegram/mode", status="ok", details={"mode": res["mode"]})
+        return res
+
+    @api.post("/api/v1/telegram/test")
+    def api_telegram_test(actor: dict = Depends(_auth_dependency("Operator"))) -> dict[str, Any]:
+        disp = AlertDispatcher()
+        ok, msg = disp.send_test_alert()
+        clean_msg = sanitize_log_message(str(msg))
+        rbac.log_audit_event(actor=actor["username"], role=actor["role"], action="telegram_test", resource="/api/v1/telegram/test", status="ok" if ok else "failed")
+        return {
+            "ok": bool(ok),
+            "message": "Test alert dispatched" if ok else (clean_msg or "Test alert delivery failed"),
+            "status": _telegram_status_snapshot(disp),
+        }
+
+    @api.get("/api/v1/public/projection")
+    def api_public_projection(
+        limit: int = Query(default=30, ge=1, le=50),
+        _u: dict = Depends(_auth_dependency("Viewer")),
+    ) -> dict[str, Any]:
+        """Return strictly sanitized projection safe for edge caching (never raw model/system/secret fields)."""
+        f = _get_fetcher()
+        recent = f.get_live_recent_rounds(limit)
+        snap = trainer.get_latest_snapshot()
+        clock_sync = f.get_live_clock_sync(timeout=1.5)
+        try:
+            from ml.scorecard import PredictionScorecardLedger
+
+            sc_sum = PredictionScorecardLedger.get_instance().get_summary()
+        except Exception:
+            sc_sum = {}
+        return build_sanitized_public_snapshot(
+            snap,
+            recent_draws=recent,
+            scorecard_summary=sc_sum,
+            clock_sync=clock_sync,
+            max_draws=limit,
+        )
+
     @api.post("/api/v1/system/kill")
     def api_system_kill(actor: dict = Depends(_auth_dependency("Admin"))) -> dict[str, Any]:
         trainer.stop()
@@ -793,4 +939,6 @@ def create_app(
     return api
 
 
+if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
+    load_project_env_file()
 app = create_app()

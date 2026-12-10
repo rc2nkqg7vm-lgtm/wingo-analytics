@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import secrets
+import threading
+import time
 from typing import Any, Optional
 import uuid
+
+import httpx
 
 from database.connection import get_db_path, scoped_connection
 from database.schema import initialize_schema
@@ -134,3 +140,173 @@ class RBACManager:
                 [eid, actor, role, action, resource, correlation_id or "", status, json.dumps(details or {}, default=str)],
             )
         return eid
+
+
+# ------------------------------------------------------------------
+# Cloudflare Zero Trust Access (RS256 JWKS Verification via Stdlib)
+# ------------------------------------------------------------------
+
+_PKCS1_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+_JWKS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_JWKS_LOCK = threading.RLock()
+
+
+def _b64url_decode(segment: str) -> bytes:
+    pad = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(segment + pad)
+
+
+def verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: dict[str, Any]) -> bool:
+    """Verify RSASSA-PKCS1-v1_5 (SHA-256) signature against an RSA JWK using Python stdlib."""
+    if jwk.get("kty") != "RSA" or "n" not in jwk or "e" not in jwk:
+        return False
+    try:
+        n_bytes = _b64url_decode(str(jwk["n"]))
+        e_bytes = _b64url_decode(str(jwk["e"]))
+        n_int = int.from_bytes(n_bytes, "big")
+        e_int = int.from_bytes(e_bytes, "big")
+        k = len(n_bytes)
+        if n_int <= 0 or e_int <= 1 or len(signature) != k or k < 64:
+            return False
+        sig_int = int.from_bytes(signature, "big")
+        if sig_int >= n_int:
+            return False
+        em = pow(sig_int, e_int, n_int).to_bytes(k, "big")
+        t = _PKCS1_SHA256_PREFIX + hashlib.sha256(signing_input).digest()
+        ps_len = k - len(t) - 3
+        if ps_len < 8:
+            return False
+        expected = b"\x00\x01" + (b"\xff" * ps_len) + b"\x00" + t
+        return hmac.compare_digest(em, expected)
+    except Exception:
+        return False
+
+
+def _fetch_cf_access_jwks(team_domain: str, *, ttl_s: float = 300.0) -> list[dict[str, Any]]:
+    clean_domain = team_domain.strip().rstrip("/")
+    if not clean_domain:
+        return []
+    now_m = time.monotonic()
+    with _JWKS_LOCK:
+        cached = _JWKS_CACHE.get(clean_domain)
+        if cached and (now_m - cached[0]) < ttl_s:
+            return cached[1]
+    certs_url = f"{clean_domain}/cdn-cgi/access/certs"
+    resp = httpx.get(certs_url, timeout=4.0, trust_env=False)
+    resp.raise_for_status()
+    keys = resp.json().get("keys") or []
+    if isinstance(keys, list) and keys:
+        with _JWKS_LOCK:
+            _JWKS_CACHE[clean_domain] = (now_m, keys)
+        return keys
+    return []
+
+
+def verify_cf_access_jwt(
+    token: str,
+    *,
+    team_domain: str,
+    expected_aud: str,
+    allowed_emails: Optional[set[str]] = None,
+    jwks_keys: Optional[list[dict[str, Any]]] = None,
+    now_ts: Optional[float] = None,
+) -> Optional[dict[str, Any]]:
+    """Validate Cloudflare Access Cf-Access-Jwt-Assertion header strictly."""
+    if not token or not team_domain or not expected_aud:
+        return None
+    parts = token.strip().split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        hdr = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+        claims = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        sig = _b64url_decode(parts[2])
+    except Exception:
+        return None
+
+    if hdr.get("alg") != "RS256":
+        return None
+    clean_team = team_domain.strip().rstrip("/")
+    iss = str(claims.get("iss") or "").strip().rstrip("/")
+    if iss != clean_team:
+        return None
+
+    raw_aud = claims.get("aud")
+    aud_list = raw_aud if isinstance(raw_aud, list) else [raw_aud]
+    if expected_aud not in [str(a) for a in aud_list if a]:
+        return None
+
+    try:
+        cur_now = time.time() if now_ts is None else float(now_ts)
+        exp = float(claims.get("exp") or 0.0)
+        nbf = float(claims.get("nbf") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if exp <= cur_now - 30.0 or (nbf and cur_now + 30.0 < nbf):
+        return None
+
+    if allowed_emails:
+        email = str(claims.get("email") or "").strip().lower()
+        if not email or email not in {e.strip().lower() for e in allowed_emails if e.strip()}:
+            return None
+
+    keys = jwks_keys if jwks_keys is not None else _fetch_cf_access_jwks(clean_team)
+    kid = str(hdr.get("kid") or "")
+    candidates = [k for k in keys if not kid or str(k.get("kid") or "") == kid] or keys
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    for k in candidates:
+        if verify_rs256_jwk(signing_input, sig, k):
+            return claims
+    return None
+
+
+def evaluate_studio_request_access(
+    headers: dict[str, str],
+    *,
+    require_access: Optional[bool] = None,
+    team_domain: Optional[str] = None,
+    expected_aud: Optional[str] = None,
+    allowed_emails: Optional[set[str]] = None,
+    jwks_keys: Optional[list[dict[str, Any]]] = None,
+) -> tuple[bool, str]:
+    """Fail-closed Studio guard: allow direct loopback only unless Access/tunnel headers require JWT."""
+    norm = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    host_hdr = norm.get("host", "").strip().lower()
+    if host_hdr.startswith("["):
+        raw_host = host_hdr[1:].split("]", 1)[0]
+    else:
+        raw_host = host_hdr.split(":")[0].strip()
+    proxy_headers = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "forwarded", "cf-access-jwt-assertion")
+    has_proxy_hdr = any(bool(norm.get(h)) for h in proxy_headers)
+    remote_host = bool(raw_host) and raw_host not in {"127.0.0.1", "localhost", "::1"}
+    enforced = (
+        (os.environ.get("WINGO_REQUIRE_CF_ACCESS", "0") == "1")
+        if require_access is None
+        else bool(require_access)
+    )
+
+    if not enforced and not has_proxy_hdr and not remote_host:
+        return True, "local_loopback"
+
+    t_domain = (team_domain if team_domain is not None else os.environ.get("WINGO_CF_TEAM_DOMAIN", "")).strip()
+    t_aud = (expected_aud if expected_aud is not None else os.environ.get("WINGO_CF_ACCESS_AUD", "")).strip()
+    if allowed_emails is None:
+        raw_emails = os.environ.get("WINGO_OWNER_EMAIL", "")
+        email_set = {e.strip().lower() for e in raw_emails.split(",") if e.strip()}
+    else:
+        email_set = {e.strip().lower() for e in allowed_emails if e.strip()}
+
+    jwt_tok = norm.get("cf-access-jwt-assertion", "").strip()
+    if not jwt_tok or not t_domain or not t_aud or not email_set:
+        return False, "Missing Cloudflare Access JWT, team/aud configuration, or WINGO_OWNER_EMAIL allowlist."
+
+    claims = verify_cf_access_jwt(
+        jwt_tok,
+        team_domain=t_domain,
+        expected_aud=t_aud,
+        allowed_emails=email_set,
+        jwks_keys=jwks_keys,
+    )
+    if claims is None:
+        return False, "Invalid, expired, or unauthorized Cloudflare Access JWT."
+    return True, str(claims.get("email") or "cf_access_verified")

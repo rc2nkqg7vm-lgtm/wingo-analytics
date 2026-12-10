@@ -1,0 +1,29 @@
+# Outbound-Only Cloudflare Tunnel Template for WinGo Private Host
+# Copy to %USERPROFILE%\.cloudflared\config.yml and replace <TUNNEL_UUID> and <YOUR_DOMAIN>.
+# Keep local FastAPI (127.0.0.1:8000) and Streamlit (127.0.0.1:8501) bound strictly to loopback.
+
+tunnel: <TUNNEL_UUID>
+credentials-file: C:\Users\WINDOWS 11\.cloudflared\<TUNNEL_UUID>.json
+
+ingress:
+  # Private API origin: MUST have Cloudflare Zero Trust Access "Service Auth" policy
+  # AND WINGO_PUBLIC_HARDENED=1 + WINGO_TUNNEL_SHARED_SECRET enabled in environment.
+  - hostname: origin-api.<YOUR_DOMAIN>
+    service: http://127.0.0.1:8000
+    originRequest:
+      noTLSVerify: false
+      connectTimeout: 10s
+      httpHostHeader: origin-api.<YOUR_DOMAIN>
+
+  # Owner Remote Streamlit Studio: MUST have Cloudflare Zero Trust Access "Allow" policy
+  # matching ONLY raghvendrajaiswal1234@gmail.com and raghvendrajaiswal1429@gmail.com,
+  # AND WINGO_REQUIRE_CF_ACCESS=1 set before launching Streamlit.
+  - hostname: studio.<YOUR_DOMAIN>
+    service: http://127.0.0.1:8501
+    originRequest:
+      connectTimeout: 10s
+      disableChunkedEncoding: false
+      httpHostHeader: studio.<YOUR_DOMAIN>
+
+  # Fail closed on all unmatched hostnames
+  - service: http_status:404

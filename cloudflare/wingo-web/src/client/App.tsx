@@ -1,0 +1,562 @@
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { getApps, initializeApp } from "firebase/app";
+import {
+	GoogleAuthProvider,
+	getAuth,
+	signInWithEmailAndPassword,
+	signInWithPopup,
+	signOut,
+} from "firebase/auth";
+import { GoalProgressBar } from "./components/GoalProgressBar.tsx";
+import { LiveCommandHome, type PublicLivePayload, type SessionState } from "./components/LiveCommandHome.tsx";
+import { StatisticalResearch } from "./components/StatisticalResearch.tsx";
+
+const AdminConsole = lazy(() => import("./admin.tsx"));
+
+const LIVE_CACHE_KEY = "wingo:last_live_v1";
+
+function readInitialLiveSnapshot(): PublicLivePayload {
+	try {
+		const el = document.getElementById("wingo-bootstrap");
+		if (el && el.textContent) {
+			const parsed = JSON.parse(el.textContent) as PublicLivePayload;
+			if (parsed && typeof parsed === "object") {
+				return parsed;
+			}
+		}
+	} catch {
+		// fall back to localStorage cache cleanly
+	}
+	try {
+		const cached = window.localStorage.getItem(LIVE_CACHE_KEY);
+		if (cached) {
+			const parsed = JSON.parse(cached) as PublicLivePayload;
+			if (parsed && typeof parsed === "object") {
+				return parsed;
+			}
+		}
+	} catch {
+		// ignore corrupted storage
+	}
+	return {};
+}
+
+function normalizeClientWatchlist(rawInputs: string[]): string[] {
+	const seenLower = new Set<string>();
+	const out: string[] = [];
+	for (const entry of rawInputs) {
+		for (const part of String(entry).split(/[,;\n\r]+/)) {
+			const clean = part.trim().replace(/\s+/g, " ");
+			if (!clean) continue;
+			const key = clean.toLowerCase();
+			if (seenLower.has(key)) continue;
+			seenLower.add(key);
+			out.push(clean);
+			if (out.length >= 20) return out;
+		}
+	}
+	return out;
+}
+
+const TURNSTILE_SITEKEY =
+	import.meta.env.VITE_TURNSTILE_SITEKEY || "0x4AAAAAAGhb-3UH-2dTGsQB";
+
+declare global {
+	interface Window {
+		turnstile?: {
+			render: (
+				el: HTMLElement,
+				opts: { sitekey: string; action: string; callback: (tok: string) => void },
+			) => string;
+			reset: (id?: string) => void;
+		};
+	}
+}
+
+function getFirebaseClient() {
+	const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+	const authDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN;
+	const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+	if (!apiKey || !authDomain || !projectId) {
+		return null;
+	}
+	const app = getApps().length
+		? getApps()[0]
+		: initializeApp({ apiKey, authDomain, projectId });
+	return getAuth(app);
+}
+
+export function App() {
+	const [live, setLive] = useState<PublicLivePayload>(() => readInitialLiveSnapshot());
+	const [session, setSession] = useState<SessionState>({
+		authenticated: false,
+		role: "viewer",
+		isAdmin: false,
+		isPrivileged: false,
+	});
+	const [tab, setTab] = useState<"home" | "research" | "watchlist" | "admin">(() =>
+		window.location.pathname.startsWith("/admin") ? "admin" : "home",
+	);
+	const [email, setEmail] = useState("");
+	const [password, setPassword] = useState("");
+	const [turnstileToken, setTurnstileToken] = useState("");
+	const [authNotice, setAuthNotice] = useState("");
+	const [authProgressPct, setAuthProgressPct] = useState<number | null>(null);
+	const [watchlist, setWatchlist] = useState<string[]>([]);
+	const [rawWatchlistInput, setRawWatchlistInput] = useState<string>("");
+	const [watchInput, setWatchInput] = useState("");
+	const turnstileRef = useRef<HTMLDivElement | null>(null);
+	const watchTurnstileRef = useRef<HTMLDivElement | null>(null);
+	const turnstileWidgetIdRef = useRef<string | null>(null);
+
+	function resetTurnstileWidget() {
+		setTurnstileToken("");
+		try {
+			if (window.turnstile) {
+				window.turnstile.reset(turnstileWidgetIdRef.current ?? undefined);
+			}
+		} catch {
+			// ignore widget reset errors
+		}
+	}
+
+	useEffect(() => {
+		if (tab !== "watchlist") {
+			return;
+		}
+		const targetEl = session.authenticated ? watchTurnstileRef.current : turnstileRef.current;
+		const actionName = session.authenticated ? "watchlist" : "login";
+		const mountWidget = () => {
+			const el = session.authenticated ? watchTurnstileRef.current : turnstileRef.current;
+			if (!el || !window.turnstile) return;
+			el.innerHTML = "";
+			setTurnstileToken("");
+			turnstileWidgetIdRef.current = window.turnstile.render(el, {
+				sitekey: TURNSTILE_SITEKEY,
+				action: actionName,
+				callback: (tok) => setTurnstileToken(tok),
+			});
+		};
+		if (window.turnstile && targetEl) {
+			mountWidget();
+			return;
+		}
+		const existing = document.querySelector<HTMLScriptElement>(
+			'script[src^="https://challenges.cloudflare.com/turnstile/"]',
+		);
+		if (!existing) {
+			const s = document.createElement("script");
+			s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+			s.async = true;
+			s.defer = true;
+			s.onload = mountWidget;
+			document.head.appendChild(s);
+		} else {
+			existing.addEventListener("load", mountWidget);
+		}
+	}, [tab, session.authenticated]);
+
+	async function refreshLive() {
+		const res = await fetch("/api/public/live");
+		if (res.ok) {
+			const payload = (await res.json()) as PublicLivePayload;
+			setLive(payload);
+			try {
+				window.localStorage.setItem(LIVE_CACHE_KEY, JSON.stringify(payload));
+			} catch {
+				// ignore storage quota
+			}
+		}
+	}
+
+	async function refreshAuth() {
+		const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+		if (res.ok) {
+			const info = (await res.json()) as SessionState;
+			setSession(info);
+			if (info.authenticated) {
+				try {
+					const wlRes = await fetch("/api/watchlist", { credentials: "same-origin" });
+					if (wlRes.ok) {
+						const wlData = (await wlRes.json()) as { items?: string[]; rawInput?: string };
+						if (Array.isArray(wlData.items)) setWatchlist(wlData.items);
+						if (typeof wlData.rawInput === "string") setRawWatchlistInput(wlData.rawInput);
+					}
+				} catch {
+					// ignore watchlist preload failure
+				}
+			}
+		}
+	}
+
+	useEffect(() => {
+		void refreshLive();
+		void refreshAuth();
+		const pollId = window.setInterval(() => void refreshLive(), 3000);
+		const tickId = window.setInterval(() => {
+			setLive((prev) => {
+				const cur = prev.clock?.countdown_s;
+				if (typeof cur !== "number" || cur <= 1) return prev;
+				return { ...prev, clock: { ...prev.clock, countdown_s: cur - 1 } };
+			});
+		}, 1000);
+		return () => {
+			window.clearInterval(pollId);
+			window.clearInterval(tickId);
+		};
+	}, []);
+
+	useEffect(() => {
+		if (session.isPrivileged || session.isAdmin) {
+			void import("./admin.tsx");
+			void import("./components/AdminControlDecks.tsx");
+		}
+	}, [session.isPrivileged, session.isAdmin]);
+
+	async function exchangeIdToken(idToken: string) {
+		if (!turnstileToken) {
+			setAuthProgressPct(null);
+			setAuthNotice("Please complete the Cloudflare Turnstile check above, then click Sign In again.");
+			return;
+		}
+		setAuthProgressPct(45);
+		const res = await fetch("/api/auth/session", {
+			method: "POST",
+			credentials: "same-origin",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ idToken, turnstileToken }),
+		});
+		if (!res.ok) {
+			let msg = `HTTP ${res.status}`;
+			try {
+				const errJson = (await res.json()) as { detail?: string };
+				if (errJson.detail) msg = `${msg}: ${errJson.detail}`;
+			} catch {
+				// ignore non-json
+			}
+			setAuthProgressPct(null);
+			setAuthNotice(`Sign-in rejected (${msg}).`);
+			resetTurnstileWidget();
+			return;
+		}
+		setAuthProgressPct(100);
+		setAuthNotice("Signed in safely via HttpOnly session cookie.");
+		resetTurnstileWidget();
+		await refreshAuth();
+		window.setTimeout(() => setAuthProgressPct(null), 500);
+	}
+
+	async function handleGoogleLogin() {
+		const auth = getFirebaseClient();
+		if (!auth) {
+			setAuthNotice("Firebase Web SDK config is not set in this environment.");
+			return;
+		}
+		if (!turnstileToken) {
+			setAuthNotice("Please wait for the Cloudflare Turnstile widget above to verify before signing in.");
+			return;
+		}
+		setAuthProgressPct(10);
+		try {
+			const cred = await signInWithPopup(auth, new GoogleAuthProvider());
+			setAuthProgressPct(35);
+			const tok = await cred.user.getIdToken();
+			await exchangeIdToken(tok);
+		} catch (err) {
+			setAuthProgressPct(null);
+			const msg = err instanceof Error ? err.message : "Google Sign-In failed";
+			setAuthNotice(msg);
+		}
+	}
+
+	async function handleEmailLogin(e: React.FormEvent) {
+		e.preventDefault();
+		const auth = getFirebaseClient();
+		if (!auth) {
+			setAuthNotice("Firebase Web SDK config is not set in this environment.");
+			return;
+		}
+		if (!turnstileToken) {
+			setAuthNotice("Please complete the Cloudflare Turnstile verification above first.");
+			return;
+		}
+		setAuthProgressPct(10);
+		try {
+			const cred = await signInWithEmailAndPassword(auth, email, password);
+			setAuthProgressPct(35);
+			const tok = await cred.user.getIdToken();
+			await exchangeIdToken(tok);
+		} catch (err) {
+			setAuthProgressPct(null);
+			const msg = err instanceof Error ? err.message : "Email Sign-In failed";
+			setAuthNotice(msg);
+		}
+	}
+
+	async function handleLogout() {
+		const auth = getFirebaseClient();
+		if (auth) await signOut(auth);
+		await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+		setSession({ authenticated: false, role: "viewer", isAdmin: false, isPrivileged: false });
+		setWatchlist([]);
+		setRawWatchlistInput("");
+		setTab("home");
+	}
+
+	async function saveWatchlist() {
+		const prevItems = watchlist;
+		const prevRaw = rawWatchlistInput;
+		const rawDraft = watchInput.trim();
+		const nextItems = rawDraft ? normalizeClientWatchlist([...watchlist, rawDraft]) : watchlist;
+		setWatchlist(nextItems);
+		if (rawDraft) setRawWatchlistInput(rawDraft);
+		setWatchInput("");
+		try {
+			const res = await fetch("/api/watchlist", {
+				method: "POST",
+				credentials: "same-origin",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ items: nextItems, rawInput: rawDraft || prevRaw, turnstileToken }),
+			});
+			if (res.ok) {
+				const data = (await res.json()) as { items?: string[]; rawInput?: string };
+				setWatchlist(data.items || nextItems);
+				if (typeof data.rawInput === "string") setRawWatchlistInput(data.rawInput);
+				setAuthNotice("");
+			} else {
+				setWatchlist(prevItems);
+				setRawWatchlistInput(prevRaw);
+				setWatchInput(rawDraft);
+				setAuthNotice("Could not save watchlist note. Ensure Turnstile completed.");
+			}
+			resetTurnstileWidget();
+		} catch {
+			setWatchlist(prevItems);
+			setRawWatchlistInput(prevRaw);
+			setWatchInput(rawDraft);
+			resetTurnstileWidget();
+			setAuthNotice("Network error saving watchlist note.");
+		}
+	}
+
+	async function clearWatchlist() {
+		const prevItems = watchlist;
+		const prevRaw = rawWatchlistInput;
+		setWatchlist([]);
+		setRawWatchlistInput("");
+		try {
+			const res = await fetch("/api/watchlist", {
+				method: "DELETE",
+				credentials: "same-origin",
+			});
+			if (res.ok) {
+				setAuthNotice("Watchlist cleared from Edge KV.");
+			} else {
+				setWatchlist(prevItems);
+				setRawWatchlistInput(prevRaw);
+				setAuthNotice("Could not clear watchlist.");
+			}
+		} catch {
+			setWatchlist(prevItems);
+			setRawWatchlistInput(prevRaw);
+			setAuthNotice("Network error clearing watchlist.");
+		}
+	}
+
+	const next1 = live.next_1_summary;
+	const countdownS = Math.max(0, Math.min(30, live.clock?.countdown_s ?? 0));
+	const roundProgressRawPct = ((30 - countdownS) / 30) * 100;
+	const privileged = Boolean(session.isPrivileged || session.isAdmin);
+
+	return (
+		<main className="wg-shell">
+			<header className="wg-header">
+				<div style={{ flex: "1 1 320px" }}>
+					<span className="wg-badge">Cloudflare Edge · WinGo Command &amp; Research</span>
+					<h1 className="wg-title">WinGo 30s Live AI Observatory</h1>
+					<p className="wg-sub">
+						Period {live.clock?.period || "-"} · Phase {live.clock?.phase || "OPEN"} · Countdown{" "}
+						{live.clock?.countdown_s ?? 0}s · {live.clock?.server_time_ist || "IST (UTC+05:30)"}
+					</p>
+					<GoalProgressBar
+						valuePct={roundProgressRawPct}
+						anchorPct={20}
+						label="30s Round Cycle Progress"
+					/>
+				</div>
+				<nav className="wg-nav" aria-label="Primary sections">
+					<button
+						type="button"
+						className={`wg-btn ${tab === "home" ? "wg-btn-primary" : ""}`}
+						aria-current={tab === "home" ? "page" : undefined}
+						onClick={() => setTab("home")}
+					>
+						Live AI Command Home
+					</button>
+					<button
+						type="button"
+						className={`wg-btn ${tab === "research" ? "wg-btn-primary" : ""}`}
+						aria-current={tab === "research" ? "page" : undefined}
+						onClick={() => setTab("research")}
+					>
+						Statistical Research
+					</button>
+					<button
+						type="button"
+						className={`wg-btn ${tab === "watchlist" ? "wg-btn-primary" : ""}`}
+						aria-current={tab === "watchlist" ? "page" : undefined}
+						onClick={() => setTab("watchlist")}
+					>
+						Watchlist &amp; Sign In
+					</button>
+					{privileged && (
+						<button
+							type="button"
+							className={`wg-btn ${tab === "admin" ? "wg-btn-primary" : ""}`}
+							aria-current={tab === "admin" ? "page" : undefined}
+							onClick={() => setTab("admin")}
+						>
+							Owner / Operator Console
+						</button>
+					)}
+					{session.authenticated && (
+						<button type="button" className="wg-btn" onClick={() => void handleLogout()}>
+							Sign Out
+						</button>
+					)}
+				</nav>
+			</header>
+
+			{tab === "home" && (
+				<LiveCommandHome
+					live={live}
+					session={session}
+					onGoToWatchlist={() => setTab("watchlist")}
+					onGoToResearch={() => setTab("research")}
+				/>
+			)}
+
+			{tab === "research" && <StatisticalResearch live={live} session={session} />}
+
+			{tab === "watchlist" && (
+				<section className="wg-card" style={{ marginTop: 18 }}>
+					<div className="wg-kicker">Firebase Auth + Turnstile Session</div>
+					{!session.authenticated ? (
+						<form onSubmit={(e) => void handleEmailLogin(e)} style={{ maxWidth: 420 }}>
+							<p className="wg-sub">Sign in for personal watchlists or Owner Admin unlock.</p>
+							<label>
+								Email
+								<input
+									className="wg-input"
+									type="email"
+									value={email}
+									onChange={(e) => setEmail(e.target.value)}
+									required
+								/>
+							</label>
+							<label>
+								Password
+								<input
+									className="wg-input"
+									type="password"
+									value={password}
+									onChange={(e) => setPassword(e.target.value)}
+									required
+								/>
+							</label>
+							<div style={{ margin: "10px 0" }}>
+								<div ref={turnstileRef} />
+							</div>
+							<div style={{ display: "flex", gap: 10 }}>
+								<button type="submit" className="wg-btn wg-btn-primary">
+									Sign In (Email)
+								</button>
+								<button type="button" className="wg-btn" onClick={() => void handleGoogleLogin()}>
+									Sign In with Google
+								</button>
+							</div>
+							{authProgressPct !== null && (
+								<div style={{ marginTop: 10 }}>
+									<GoalProgressBar
+										valuePct={authProgressPct}
+										anchorPct={28}
+										label="Edge Authentication Progress"
+									/>
+								</div>
+							)}
+							{authNotice && (
+								<p className="wg-sub" role="status" aria-live="polite" style={{ marginTop: 10 }}>
+									{authNotice}
+								</p>
+							)}
+						</form>
+					) : (
+						<div>
+							<p className="wg-sub">Signed in as {session.email}</p>
+							<div style={{ margin: "10px 0" }}>
+								<div ref={watchTurnstileRef} />
+							</div>
+							{next1?.target_period && (
+								<div style={{ marginBottom: 8 }}>
+									<button
+										type="button"
+										className="wg-btn"
+										onClick={() =>
+											setWatchInput(
+												`${next1.target_period} · ${next1.predicted_size || ""} (${next1.predicted_color || ""})`,
+											)
+										}
+									>
+										Pin Current Call ({next1.target_period} · {next1.predicted_size})
+									</button>
+								</div>
+							)}
+							<div className="wg-watchlist-row">
+								<input
+									className="wg-input"
+									style={{ margin: 0 }}
+									aria-label="Add watchlist note or channel (supports comma-separated paste)"
+									placeholder="Paste or type notes (comma-separated allowed)..."
+									value={watchInput}
+									onChange={(e) => setWatchInput(e.target.value)}
+								/>
+								<button type="button" className="wg-btn wg-btn-primary" onClick={() => void saveWatchlist()}>
+									Save
+								</button>
+								{watchlist.length > 0 && (
+									<button type="button" className="wg-btn" onClick={() => void clearWatchlist()}>
+										Clear All
+									</button>
+								)}
+							</div>
+							{authNotice && (
+								<p className="wg-sub" role="status" aria-live="polite" style={{ marginTop: 8 }}>
+									{authNotice}
+								</p>
+							)}
+							<ul>
+								{watchlist.map((item) => (
+									<li key={item}>{item}</li>
+								))}
+							</ul>
+							{(rawWatchlistInput || watchlist.length > 0) && (
+								<details className="wg-details">
+									<summary>Show Raw Input &amp; Cleaning Details</summary>
+									<pre className="wg-pre">
+										{JSON.stringify({ rawInput: rawWatchlistInput || null, cleanedItems: watchlist }, null, 2)}
+									</pre>
+								</details>
+							)}
+						</div>
+					)}
+				</section>
+			)}
+
+			{tab === "admin" && privileged && (
+				<Suspense fallback={<div className="wg-card">Loading Owner Console...</div>}>
+					<AdminConsole />
+				</Suspense>
+			)}
+		</main>
+	);
+}

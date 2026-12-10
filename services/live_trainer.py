@@ -50,6 +50,7 @@ from ml.live_predictor import (  # noqa: E402
     save_live_forecast_snapshot,
 )
 from operations.parameters import ParameterManager  # noqa: E402
+from services.edge_publisher import EdgeSnapshotPublisher  # noqa: E402
 from services.fetcher import WinGoDataFetcher  # noqa: E402
 from time_service.clock import DEFAULT_DISPLAY_TZ, IST_DISPLAY_LABEL, format_ist_timestamp, now_ist  # noqa: E402
 
@@ -112,6 +113,7 @@ class ContinuousLiveTrainer:
         if getattr(self._engine, "last_trained_period", None):
             self._last_seen_period = str(self._engine.last_trained_period)
         self._fetcher = WinGoDataFetcher(mode="yaarwin", yaarwin_type_id=30, db_path=self.db_path)
+        self._edge_publisher = EdgeSnapshotPublisher()
         with _TRAINER_LOCK:
             _ACTIVE_TRAINERS.add(self)
 
@@ -325,6 +327,11 @@ class ContinuousLiveTrainer:
                     "trainer_status": self.get_status(),
                 }
                 save_live_forecast_snapshot(payload, path=self.snapshot_path)
+                self._edge_publisher.publish_async(
+                    payload,
+                    recent_draws=self._fetcher.get_live_recent_rounds(30),
+                    clock_sync=clock_snap,
+                )
                 return payload
         except Exception as exc:
             err_msg = str(exc)[:300]
@@ -401,6 +408,11 @@ class ContinuousLiveTrainer:
                 "trainer_status": self.get_status(),
             }
             save_live_forecast_snapshot(payload, path=self.snapshot_path)
+        self._edge_publisher.publish_async(
+            payload,
+            recent_draws=self._fetcher.get_live_recent_rounds(30),
+            clock_sync=clock_snap,
+        )
         dur = round(time.perf_counter() - t0, 3)
         logger.info(
             "fast_predict_and_dispatch completed in %.3fs for period %s (status=%s)",

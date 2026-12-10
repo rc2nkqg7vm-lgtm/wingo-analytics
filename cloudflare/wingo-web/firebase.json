@@ -1,0 +1,15 @@
+{
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "WinGo Analytics",
+        "supportEmail": "raghvendrajaiswal1234@gmail.com",
+        "authorizedRedirectUris": [
+          "https://wingo-analytics.firebaseapp.com/__/auth/handler",
+          "https://wingo-web.raghvendrajaiswal1234.workers.dev/__/auth/handler"
+        ]
+      }
+    }
+  }
+}

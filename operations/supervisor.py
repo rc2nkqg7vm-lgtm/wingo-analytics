@@ -46,6 +46,7 @@ from operations.process_control import (  # noqa: E402
     unregister_process,
     write_stop_sentinel,
 )
+from services.edge_publisher import load_project_env_file  # noqa: E402
 from time_service.clock import IST_DISPLAY_LABEL, format_ist_timestamp, now_ist  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -106,6 +107,8 @@ class WinGoSupervisor:
         self.poller_mode = poller_mode
         self._stopping = False
         self._services: dict[str, ServiceRuntime] = {}
+        self._last_backup_probe_mono: float = 0.0
+        self._backup_thread_active: bool = False
         self._init_service_specs()
 
     def _init_service_specs(self) -> None:
@@ -409,6 +412,66 @@ class WinGoSupervisor:
 
         self._save_status_snapshot()
 
+    def maybe_run_scheduled_backup(
+        self,
+        *,
+        interval_seconds: float = 86400.0,
+        keep_count: int = 7,
+        db_path: Optional[Path] = None,
+        backup_root: Optional[Path] = None,
+        verify_restore: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        """Run a daily checksummed DuckDB backup + DR verification when due."""
+        from operations.backup_dr import BackupDRManager
+
+        mgr = BackupDRManager(db_path=db_path, backup_root=backup_root)
+        if not mgr.db_path.exists():
+            return None
+        mgr.backup_root.mkdir(parents=True, exist_ok=True)
+        now_s = time.time()
+        latest_mtime = 0.0
+        for snap_dir in mgr.backup_root.glob("bkp_*"):
+            if snap_dir.is_dir():
+                latest_mtime = max(latest_mtime, snap_dir.stat().st_mtime)
+        if latest_mtime > 0 and (now_s - latest_mtime) < float(interval_seconds):
+            return None
+        manifest = mgr.create_backup(
+            notes="scheduled_24h_supervisor",
+            auto_prune=True,
+            max_snapshots=keep_count,
+        )
+        verify_res: Optional[dict[str, Any]] = None
+        if verify_restore:
+            verify_res = mgr.verify_restore_integrity(manifest["backup_id"])
+            if not verify_res.get("verified"):
+                logger.warning("Scheduled backup verification issue: %s", verify_res)
+        logger.info(
+            "Scheduled DR backup created: %s (records=%s verified=%s)",
+            manifest.get("backup_id"),
+            manifest.get("records_count"),
+            bool(verify_res and verify_res.get("verified")),
+        )
+        return {"manifest": manifest, "verification": verify_res}
+
+    def _trigger_scheduled_backup_async(self) -> None:
+        import threading
+
+        now_m = time.monotonic()
+        if self._backup_thread_active or (now_m - self._last_backup_probe_mono) < 300.0:
+            return
+        self._last_backup_probe_mono = now_m
+        self._backup_thread_active = True
+
+        def _worker() -> None:
+            try:
+                self.maybe_run_scheduled_backup()
+            except Exception as exc:
+                logger.warning("Scheduled DR backup skipped due to error: %s", exc)
+            finally:
+                self._backup_thread_active = False
+
+        threading.Thread(target=_worker, name="WinGoScheduledBackup", daemon=True).start()
+
     def _save_status_snapshot(self) -> None:
         try:
             snapshot = self.get_status()
@@ -487,6 +550,7 @@ class WinGoSupervisor:
         try:
             while not self._stopping and not stop_evt.is_set():
                 self.check_all()
+                self._trigger_scheduled_backup_async()
                 stop_evt.wait(timeout=loop_interval_s)
         except KeyboardInterrupt:
             sig_reason.append("keyboard_interrupt")
@@ -495,6 +559,7 @@ class WinGoSupervisor:
 
 
 def main() -> int:
+    load_project_env_file()
     parser = argparse.ArgumentParser(description="WinGo Production Process Supervisor")
     parser.add_argument("--start", action="store_true", help="Start supervisor in foreground")
     parser.add_argument("--stop", action="store_true", help="Stop all supervisor-managed services")

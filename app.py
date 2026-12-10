@@ -17,7 +17,7 @@ import streamlit as st
 from analytics.ml_tiers import ML_SCALE_TIERS, USER_GPU_MODES, normalize_ml_scale_tier
 from compute.gpu_manager import probe_gpu_capabilities
 from core.analysis import run_full_analysis
-from core.ingest import normalize_records, read_uploaded_file
+from core.ingest import infer_channel_from_filename, normalize_records, read_uploaded_file
 from core.validation import validate_records
 from dashboard.advanced_analytics import render_advanced_analytics_tab
 from dashboard.data_quality import render_data_quality
@@ -51,6 +51,7 @@ from database.repository import (
     save_records,
 )
 from database.schema import initialize_schema
+from operations.auth import evaluate_studio_request_access
 from operations.parameters import ParameterManager
 from operations.process_control import register_process, stop_all_processes
 from services.fetcher import get_fetcher
@@ -132,6 +133,15 @@ def _load_db_inventory() -> tuple[list[dict[str, Any]], tuple[int, str, str]]:
 
 
 def main() -> None:
+    try:
+        req_headers = dict(getattr(getattr(st, "context", None), "headers", {}) or {})
+    except Exception:
+        req_headers = {}
+    studio_ok, studio_reason = evaluate_studio_request_access(req_headers)
+    if not studio_ok:
+        st.error(f"🛑 403 Unauthorized: {studio_reason}")
+        st.stop()
+
     db_path = get_db_path()
     pm = ParameterManager(db_path)
     gpu_hw = probe_gpu_capabilities()
@@ -259,7 +269,8 @@ def main() -> None:
                 type=["csv", "xlsx", "xls", "parquet"],
                 key="upload_widget",
             )
-            custom_channel = st.text_input("Target Channel ID", value="wingo_30s", key="upload_channel_id").strip() or "wingo_30s"
+            inferred_ch = infer_channel_from_filename(uploaded.name) if uploaded is not None else "wingo_30s"
+            custom_channel = st.text_input("Target Channel ID", value=inferred_ch, key="upload_channel_id").strip() or inferred_ch
             persist_btn = st.button("Save Batch to DuckDB", key="persist_upload_btn", disabled=(uploaded is None))
 
         if uploaded is not None:
@@ -274,6 +285,11 @@ def main() -> None:
             raw_df = norm_df
             source_label = f"upload:{uploaded.name}"
             channel_label = custom_channel
+            with st.sidebar.expander("Show Raw Unfiltered Input & Cleaning Details", expanded=False):
+                if import_notes:
+                    for note in import_notes:
+                        st.caption(f"• {note}")
+                st.dataframe(parsed.head(50), width="stretch", hide_index=True)
 
             if persist_btn:
                 usable_up, _, _ = validate_records(norm_df)

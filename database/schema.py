@@ -407,6 +407,10 @@ def initialize_schema(conn: duckdb.DuckDBPyConnection) -> None:
     conn.execute(_BACKUP_HISTORY_DDL)
     conn.execute(_AUDIT_EVENTS_DDL)
     conn.execute(_USERS_RBAC_DDL)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_records_event_time ON records (event_time_utc)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_raw_imports_id ON raw_imports (import_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluation_ledger_created ON evaluation_ledger (created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events (created_at)")
     conn.execute(
         """
         INSERT OR IGNORE INTO dataset_meta (key, value) VALUES

@@ -46,3 +46,60 @@ jobs:
         if: github.event_name == 'push'
         run: |
           docker build -t wingo-analytics:ci .
+
+  cloudflare-wingo-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare/wingo-web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: cloudflare/wingo-web/package-lock.json
+
+      - name: Install Edge Worker dependencies
+        run: npm ci
+
+      - name: TypeScript & Worker types check
+        run: npm run typecheck
+
+      - name: Run Worker Vitest suite
+        run: npm run test
+
+      - name: Build SPA & verify SHA-384 SRI hashes
+        run: |
+          npm run build
+          grep -q 'integrity="sha384-' .cloudflare/output/v1/workers/default/assets/index.html
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Audit Python dependencies (non-blocking)
+        continue-on-error: true
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip-audit -r requirements.txt
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Audit Cloudflare Worker npm dependencies (non-blocking)
+        working-directory: cloudflare/wingo-web
+        continue-on-error: true
+        run: npm audit --audit-level=high
