@@ -90,7 +90,6 @@ def validate_records(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, d
                 })
 
     # Unrecognized Big/Small tokens (via _raw_big_small when normalized, else direct column check)
-    invalid_bs_count = 0
     if "_raw_big_small" in work.columns and "big_small" in work.columns:
         raw_bs_present = work["_raw_big_small"].notna()
         mapped_missing = work["big_small"].isna()
@@ -168,8 +167,11 @@ def validate_records(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, d
         usable["contig_segment_id"] = pd.Series(dtype=int)
         usable["is_contiguous_prev"] = pd.Series(dtype=bool)
 
-    # Remove internal scratch columns before returning
-    usable = usable.drop(columns=["_raw_big_small", "_invalid_color_tokens"], errors="ignore")
+    # Remove internal scratch columns before returning validated clean records
+    usable = usable.drop(
+        columns=["_raw_period", "_raw_number", "_raw_big_small", "_raw_colors", "_invalid_color_tokens"],
+        errors="ignore",
+    )
 
     issue_frame = pd.DataFrame(issues, columns=["row", "period", "severity", "issue"])
     dq_score = round((len(usable) / len(work) * 100), 2) if len(work) > 0 else 0.0

@@ -144,16 +144,21 @@ export function App() {
 		const existing = document.querySelector<HTMLScriptElement>(
 			'script[src^="https://challenges.cloudflare.com/turnstile/"]',
 		);
-		if (!existing) {
+		let loadedScript: HTMLScriptElement | null = existing;
+		if (!loadedScript) {
 			const s = document.createElement("script");
 			s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 			s.async = true;
 			s.defer = true;
-			s.onload = mountWidget;
+			s.addEventListener("load", mountWidget);
 			document.head.appendChild(s);
+			loadedScript = s;
 		} else {
-			existing.addEventListener("load", mountWidget);
+			loadedScript.addEventListener("load", mountWidget);
 		}
+		return () => {
+			loadedScript?.removeEventListener("load", mountWidget);
+		};
 	}, [tab, session.authenticated]);
 
 	async function refreshLive() {

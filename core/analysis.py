@@ -40,7 +40,11 @@ def _cochran_check(expected: np.ndarray) -> dict[str, Any]:
 
 def number_distribution(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Marginal digit frequency distribution with Wilson CIs, Holm p-values, and Cochran chi-square."""
-    valid_nums = frame["number"].dropna().astype(int) if (frame is not None and not frame.empty) else pd.Series(dtype=int)
+    if frame is not None and not frame.empty and "number" in frame.columns:
+        num_s = pd.to_numeric(frame["number"], errors="coerce")
+        valid_nums = num_s[(num_s.notna()) & (num_s % 1 == 0) & num_s.between(0, 9)].astype(int)
+    else:
+        valid_nums = pd.Series(dtype=int)
     n = int(len(valid_nums))
     counts = valid_nums.value_counts().reindex(range(10), fill_value=0).sort_index()
     rows = []
@@ -279,7 +283,8 @@ def runs_test(frame: pd.DataFrame) -> dict[str, Any]:
     segments_used = 0
 
     for seg in blocks:
-        seq = seg["big_small"].dropna().tolist()
+        valid_seg = seg[seg["big_small"].isin(["Big", "Small"])]
+        seq = valid_seg["big_small"].tolist()
         m = len(seq)
         n1 = seq.count("Big")
         n2 = seq.count("Small")
@@ -296,7 +301,7 @@ def runs_test(frame: pd.DataFrame) -> dict[str, Any]:
         used_n += m
         segments_used += 1
 
-    excluded_gaps = max(0, len(blocks) - 1) if len(blocks) > 1 else 0
+    excluded_gaps = max(0, len(blocks) - 1)
     if segments_used == 0 or total_var <= 0.0:
         return {
             "n": total_n,

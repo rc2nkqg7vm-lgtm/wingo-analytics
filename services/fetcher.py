@@ -931,14 +931,13 @@ class WinGoDataFetcher:
         return pd.DataFrame(normalized_rows)
 
     def _fetch_http_data(self, url: Optional[str] = None) -> pd.DataFrame:
+        from operations.notifications import validate_external_url
+
         target = (url or self.source_url or "").strip()
         if not target:
             raise ValueError("HTTP mode requires a non-empty source_url.")
-        target_low = target.lower()
-        if not target_low.startswith(("https://", "http://")):
-            raise ValueError(f"Unsupported URL scheme for HTTP feed: '{target}'")
-        if not target_low.startswith("https://") and not target_low.startswith(("http://localhost", "http://127.0.0.1")):
-            logger.warning("Non-HTTPS external feed URL in use: %s", target)
+        if not validate_external_url(target, allow_localhost=True):
+            raise ValueError(f"Blocked unsafe or unsupported HTTP feed URL: '{target}'")
         req = urllib.request.Request(target, headers={"User-Agent": "WinGoAnalytics/3.0"}, method="GET")
         ctx = ssl.create_default_context()
         try:

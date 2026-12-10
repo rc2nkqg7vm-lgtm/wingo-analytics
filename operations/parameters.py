@@ -8,7 +8,6 @@ import math
 from pathlib import Path
 import threading
 from typing import Any, Optional
-from urllib.parse import urlsplit
 import uuid
 
 import pandas as pd
@@ -139,9 +138,10 @@ class ParameterManager:
             return val
         val_s = str(raw_val).strip()
         if spec.key in {"target_website", "api_endpoint_url"} and val_s:
-            parsed = urlsplit(val_s)
-            if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-                raise ValueError(f"{spec.group}.{spec.key} must be a valid http(s) URL")
+            from operations.notifications import validate_external_url
+
+            if not validate_external_url(val_s, allow_localhost=True):
+                raise ValueError(f"{spec.group}.{spec.key} must be a valid safe http(s) URL")
         if spec.choices and val_s not in spec.choices:
             raise ValueError(f"{spec.group}.{spec.key} must be one of {spec.choices}")
         return val_s

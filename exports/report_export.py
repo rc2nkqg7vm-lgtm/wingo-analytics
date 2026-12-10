@@ -22,12 +22,12 @@ def generate_research_report(
     """Generate a reproducible offline research report as strict RFC-8259 JSON bytes."""
     report: dict[str, Any] = {
         "report_metadata": {
+            **(metadata or {}),
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "platform": "WinGo Offline Statistical Research Platform",
             "version": "2.0.0",
             "source": source_label,
             "environment": get_runtime_provenance(),
-            **(metadata or {}),
         },
         "data_quality": quality,
         "statistical_tests": {

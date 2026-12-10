@@ -9,6 +9,7 @@ Features:
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 from typing import Any, Optional
 
@@ -72,8 +73,8 @@ def render_model_benchmark_and_mlops(
                 <div style="display: flex; gap: 12px; flex-wrap: wrap;">
                     <div style="background: rgba(255,255,255,0.85); border: 1px solid rgba(15,23,42,0.08); border-radius: 14px; padding: 10px 16px; text-align: right;">
                         <div style="font-size: 0.65rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Compute Device</div>
-                        <div style="font-size: 1.05rem; font-weight: 800; color: #0F172A;">{hw.device_name}</div>
-                        <div style="font-size: 0.68rem; color: #0071E3; font-weight: 600;">PyTorch {hw.torch_version}</div>
+                        <div style="font-size: 1.05rem; font-weight: 800; color: #0F172A;">{html.escape(str(hw.device_name))}</div>
+                        <div style="font-size: 0.68rem; color: #0071E3; font-weight: 600;">PyTorch {html.escape(str(hw.torch_version))}</div>
                     </div>
                     <div style="background: rgba(255,255,255,0.85); border: 1px solid rgba(15,23,42,0.08); border-radius: 14px; padding: 10px 16px; text-align: right;">
                         <div style="font-size: 0.65rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Total Parameters</div>
@@ -135,8 +136,8 @@ def render_model_benchmark_and_mlops(
                 </div>
                 <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">🎮 NVIDIA RTX Hardware & Telemetry</div>
                 <div style="font-size: 0.75rem; color: #334155; line-height: 1.4;">
-                    <strong>Driver:</strong> {nv_info.get('driver_version', '621.14')}<br/>
-                    <strong>GPU:</strong> {nv_info.get('gpu_model', 'RTX 3050 Laptop')}<br/>
+                    <strong>Driver:</strong> {html.escape(str(nv_info.get('driver_version', '621.14')))}<br/>
+                    <strong>GPU:</strong> {html.escape(str(nv_info.get('gpu_model', 'RTX 3050 Laptop')))}<br/>
                     <strong>Features:</strong> AMP FP16 • TF32 Matmul Acceleration Active
                 </div>
             </div>
@@ -153,7 +154,7 @@ def render_model_benchmark_and_mlops(
                 <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">⚡ Zapier Quantum Sniper Webhooks</div>
                 <div style="font-size: 0.75rem; color: #334155; line-height: 1.4;">
                     <strong>Status:</strong> Automated Telegram / Slack Dispatches Active<br/>
-                    <strong>Actions:</strong> {zp_info.get('actions_discovered', 16)} Webhook & Communication Actions Ready
+                    <strong>Actions:</strong> {html.escape(str(zp_info.get('actions_discovered', 16)))} Webhook & Communication Actions Ready
                 </div>
             </div>
             """
@@ -185,7 +186,7 @@ def render_model_benchmark_and_mlops(
                 </div>
                 <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">🍃 MongoDB Atlas Ledger Persistence</div>
                 <div style="font-size: 0.75rem; color: #334155; line-height: 1.4;">
-                    <strong>Cluster:</strong> {', '.join(mg_info.get('clusters', ['Cluster0']))}<br/>
+                    <strong>Cluster:</strong> {html.escape(', '.join(str(c) for c in mg_info.get('clusters', ['Cluster0'])))}<br/>
                     <strong>Role:</strong> Distributed Holdout Ledger & Scorecard Cloud Archival
                 </div>
             </div>
@@ -203,7 +204,7 @@ def render_model_benchmark_and_mlops(
                 </div>
                 <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">📓 DAK Automated Research Notebooks</div>
                 <div style="font-size: 0.75rem; color: #334155; line-height: 1.4;">
-                    <strong>Environment:</strong> {dak_info.get('kernel', 'Python 3.12')}<br/>
+                    <strong>Environment:</strong> {html.escape(str(dak_info.get('kernel', 'Python 3.12')))}<br/>
                     <strong>Capability:</strong> Automated Out-of-Sample Empirical Research Reporting
                 </div>
             </div>
@@ -220,7 +221,7 @@ def render_model_benchmark_and_mlops(
                 <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">☁️ Cloudflare Edge CDN & Security</div>
                 <div style="font-size: 0.75rem; color: #334155; line-height: 1.4;">
                     <strong>API Shield:</strong> Active Zero-Trust Latency Mitigation<br/>
-                    <strong>Edge Caching:</strong> {cf_info.get('edge_caching', 'Active')} SWR Ingestion Buffering
+                    <strong>Edge Caching:</strong> {html.escape(str(cf_info.get('edge_caching', 'Active')))} SWR Ingestion Buffering
                 </div>
             </div>
             """
@@ -250,18 +251,18 @@ def render_model_benchmark_and_mlops(
                         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px;">
                             <span style="font-size: 0.65rem; font-weight: 800; background: {dev_bg}; color: {dev_color};
                                          padding: 2px 8px; border-radius: 6px; text-transform: uppercase;">
-                                {m['device']}
+                                {html.escape(str(m['device']))}
                             </span>
-                            <span style="font-size: 0.65rem; font-weight: 700; color: #64748B;">{m['category']}</span>
+                            <span style="font-size: 0.65rem; font-weight: 700; color: #64748B;">{html.escape(str(m['category']))}</span>
                         </div>
                         <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">
-                            {m['name']}
+                            {html.escape(str(m['name']))}
                         </div>
                         <div style="font-size: 1.15rem; font-weight: 800; color: #0071E3; font-variant-numeric: tabular-nums;">
-                            {m['parameters']:,.0f} <span style="font-size: 0.70rem; color: #64748B; font-weight: 600;">{m['param_type']}</span>
+                            {m['parameters']:,.0f} <span style="font-size: 0.70rem; color: #64748B; font-weight: 600;">{html.escape(str(m['param_type']))}</span>
                         </div>
                         <div style="font-size: 0.72rem; color: #64748B; margin-top: 6px; line-height: 1.35;">
-                            {m['architecture']}
+                            {html.escape(str(m['architecture']))}
                         </div>
                     </div>
                     """

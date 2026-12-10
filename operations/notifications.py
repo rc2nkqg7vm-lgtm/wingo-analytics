@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 from pathlib import Path
@@ -9,6 +10,7 @@ import ssl
 import threading
 import time
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 import urllib.request
 import uuid
 
@@ -18,6 +20,36 @@ from database.connection import get_db_path, scoped_connection
 from database.schema import initialize_schema
 
 logger = logging.getLogger(__name__)
+
+
+def validate_external_url(url: str, *, allow_localhost: bool = False) -> bool:
+    """Validate HTTP(S) target URLs, blocking metadata/private IPs and localhost prefix tricks."""
+    raw = str(url or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        if not allow_localhost:
+            return False
+        return scheme in {"http", "https"}
+    if scheme != "https":
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        # Hostname rather than literal IP; check single-label internal host aliases
+        if "." not in host and not allow_localhost:
+            return False
+    return True
 
 
 class NotificationManager:
@@ -86,7 +118,7 @@ class NotificationManager:
                 cb(payload)
             except Exception:
                 pass
-        if self.webhook_url and self.webhook_url.startswith(("https://", "http://localhost")):
+        if self.webhook_url and validate_external_url(self.webhook_url, allow_localhost=True):
             self._send_webhook(payload)
         return payload
 

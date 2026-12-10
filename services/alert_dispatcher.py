@@ -105,15 +105,16 @@ class AlertDispatcher:
                     self.bot_token = cfg.get("telegram_bot_token") or self.bot_token or DEFAULT_BOT_TOKEN
                     self.chat_id = cfg.get("telegram_chat_id") or self.chat_id or DEFAULT_CHAT_ID
                     self.webhook_url = cfg.get("webhook_url") or self.webhook_url
+                    muted = {str(m).strip() for m in (cfg.get("muted_chats") or []) if str(m).strip()}
                     extra = cfg.get("telegram_extra_chats")
-                    if isinstance(extra, list) and len(extra) > 0:
-                        merged = list(extra)
+                    if isinstance(extra, list):
+                        merged = [str(x).strip() for x in extra if str(x).strip() and str(x).strip() not in muted]
                         for d in DEFAULT_EXTRA_CHATS:
-                            if d and d not in merged:
+                            if d and d not in muted and d not in merged:
                                 merged.append(d)
                         self.extra_chats = merged
                     else:
-                        self.extra_chats = list(DEFAULT_EXTRA_CHATS)
+                        self.extra_chats = [d for d in DEFAULT_EXTRA_CHATS if d and d not in muted]
                     self.channel_title = cfg.get("channel_title") or self.channel_title or DEFAULT_CHANNEL_TITLE
                     self.telegram_live_enabled = bool(cfg.get("telegram_live_enabled", True))
                     self.telegram_mode = str(cfg.get("telegram_mode", "continuous")).lower()
@@ -132,6 +133,7 @@ class AlertDispatcher:
         telegram_live_enabled: Optional[bool] = None,
         telegram_mode: Optional[str] = None,
         last_dispatched_period: Optional[str] = None,
+        muted_chats: Optional[list[str]] = None,
     ) -> None:
         """Persist notification credentials and toggle status atomically to data/notifications_config.json."""
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -144,16 +146,22 @@ class AlertDispatcher:
                 except Exception:
                     existing = {}
 
+            if muted_chats is not None:
+                muted_set = {str(m).strip() for m in muted_chats if str(m).strip()}
+                existing["muted_chats"] = sorted(muted_set)
+            else:
+                muted_set = {str(m).strip() for m in (existing.get("muted_chats") or []) if str(m).strip()}
+
             # Populate from environment defaults if not already persisted
             if ("telegram_bot_token" not in existing or not existing["telegram_bot_token"]) and DEFAULT_BOT_TOKEN:
                 existing["telegram_bot_token"] = DEFAULT_BOT_TOKEN
             if ("telegram_chat_id" not in existing or not existing["telegram_chat_id"]) and DEFAULT_CHAT_ID:
                 existing["telegram_chat_id"] = DEFAULT_CHAT_ID
 
-            # Merge any environment-configured extra chats
-            current_extras = list(existing.get("telegram_extra_chats") or [])
+            # Merge any non-muted environment-configured extra chats
+            current_extras = [str(x).strip() for x in (existing.get("telegram_extra_chats") or []) if str(x).strip() and str(x).strip() not in muted_set]
             for d in DEFAULT_EXTRA_CHATS:
-                if d and d not in current_extras:
+                if d and d not in muted_set and d not in current_extras:
                     current_extras.append(d)
             existing["telegram_extra_chats"] = current_extras
 
@@ -220,18 +228,23 @@ class AlertDispatcher:
                         existing = json.load(f)
                 except Exception:
                     existing = {}
-            extras = list(existing.get("telegram_extra_chats") or DEFAULT_EXTRA_CHATS)
-            if cid not in extras:
-                extras.append(cid)
-                cls.save_config(extra_chats=extras)
+            muted = [str(m).strip() for m in (existing.get("muted_chats") or []) if str(m).strip() and str(m).strip() != cid]
+            extras = [str(x).strip() for x in (existing.get("telegram_extra_chats") or DEFAULT_EXTRA_CHATS) if str(x).strip() and str(x).strip() not in muted]
+            was_muted = cid in {str(m).strip() for m in (existing.get("muted_chats") or [])}
+            if cid not in extras or was_muted:
+                if cid not in extras:
+                    extras.append(cid)
+                cls.save_config(extra_chats=extras, muted_chats=muted)
                 logger.info("Added new Telegram subscriber: %s (Total: %d)", cid, len(extras))
                 return True
         return False
 
     @classmethod
     def remove_extra_chat(cls, chat_id: str | int) -> bool:
-        """Remove a subscriber chat ID from telegram_extra_chats atomically."""
+        """Mute/remove a subscriber chat ID persistently so env defaults don't re-add it."""
         cid = str(chat_id).strip()
+        if not cid:
+            return False
         with _CONFIG_LOCK:
             existing: dict[str, Any] = {}
             if CONFIG_PATH.exists() and CONFIG_PATH.stat().st_size > 5:
@@ -240,11 +253,22 @@ class AlertDispatcher:
                         existing = json.load(f)
                 except Exception:
                     existing = {}
-            extras = list(existing.get("telegram_extra_chats") or DEFAULT_EXTRA_CHATS)
+            muted = [str(m).strip() for m in (existing.get("muted_chats") or []) if str(m).strip()]
+            raw_extras = existing.get("telegram_extra_chats")
+            extras = [str(x).strip() for x in (raw_extras if isinstance(raw_extras, list) else DEFAULT_EXTRA_CHATS) if str(x).strip()]
+            for d in DEFAULT_EXTRA_CHATS:
+                if d and d not in extras and d not in muted:
+                    extras.append(d)
+            changed = False
             if cid in extras:
                 extras.remove(cid)
-                cls.save_config(extra_chats=extras)
-                logger.info("Muted Telegram subscriber: %s (Total: %d)", cid, len(extras))
+                changed = True
+            if cid not in muted:
+                muted.append(cid)
+                changed = True
+            if changed:
+                cls.save_config(extra_chats=extras, muted_chats=muted)
+                logger.info("Muted Telegram subscriber: %s (Total active: %d)", cid, len(extras))
                 return True
         return False
 
@@ -463,20 +487,25 @@ class AlertDispatcher:
                     except Exception as e:
                         logger.warning("Telegram dispatch to %s exception: %s", target, e)
 
-        # 2. Try generic Webhook dispatch
+        # 2. Try generic Webhook dispatch (with SSRF guard)
         if self.webhook_url:
-            try:
-                client = _get_http_client()
-                if client is not None:
-                    resp = client.post(self.webhook_url, json={"text": msg, "content": msg})
-                else:
-                    import httpx
-                    with httpx.Client(timeout=3.0) as fresh_c:
-                        resp = fresh_c.post(self.webhook_url, json={"text": msg, "content": msg})
-                if resp.status_code in {200, 204}:
-                    sent = True
-            except Exception as e:
-                logger.warning("Webhook dispatch warning: %s", e)
+            from operations.notifications import validate_external_url
+
+            if not validate_external_url(self.webhook_url, allow_localhost=True):
+                logger.warning("Blocked unsafe webhook URL target.")
+            else:
+                try:
+                    client = _get_http_client()
+                    if client is not None:
+                        resp = client.post(self.webhook_url, json={"text": msg, "content": msg})
+                    else:
+                        import httpx
+                        with httpx.Client(timeout=3.0) as fresh_c:
+                            resp = fresh_c.post(self.webhook_url, json={"text": msg, "content": msg})
+                    if resp.status_code in {200, 204}:
+                        sent = True
+                except Exception as e:
+                    logger.warning("Webhook dispatch warning: %s", e)
 
         # Dry-run logging fallback if neither is configured
         if not self.bot_token and not self.webhook_url:

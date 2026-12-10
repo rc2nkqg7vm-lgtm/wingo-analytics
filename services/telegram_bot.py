@@ -28,6 +28,22 @@ _BOT_SERVICE: Optional[TelegramBotService] = None
 _BOT_SERVICE_LOCK = threading.Lock()
 
 
+def _escape_markdown(text: Any) -> str:
+    """Escape Telegram legacy Markdown control characters on untrusted user fields."""
+    raw = str(text or "")
+    for ch in ("\\", "`", "*", "_", "[", "]", "(", ")"):
+        raw = raw.replace(ch, f"\\{ch}")
+    return raw
+
+
+def _is_chat_authorized(chat_id: str) -> bool:
+    allow_raw = os.environ.get("TELEGRAM_ALLOWED_CHATS", "").strip()
+    if not allow_raw:
+        return True
+    allowed = {c.strip() for c in allow_raw.split(",") if c.strip()}
+    return chat_id in allowed
+
+
 class TelegramBotService:
     """Background listener that processes updates from Telegram Bot API."""
 
@@ -200,7 +216,7 @@ class TelegramBotService:
             return self._send_message(chat_id, msg)
         except Exception as exc:
             logger.error("Error generating signal for %s: %s", chat_id, exc)
-            return self._send_message(chat_id, f"⚠️ Error loading latest prediction: {exc}")
+            return self._send_message(chat_id, "⚠️ Unable to load latest prediction right now. Please try /status.")
 
     def send_status(self, chat_id: str | int) -> bool:
         """Send live engine and subscriber status report."""
@@ -228,13 +244,14 @@ class TelegramBotService:
                 f"• *Broadcast Mode:* `{mode}`\n"
                 f"• *Settled Period:* `{latest_settled}`\n"
                 f"• *Upcoming Target:* `{next_target}`\n"
-                f"• *Active Channel:* `{disp.channel_title}` (`{disp.chat_id}`)\n"
+                f"• *Active Channel:* `{_escape_markdown(disp.channel_title)}`\n"
                 f"• *Connected Endpoints:* `{len(all_targets)}` endpoints subscribed\n\n"
                 "⚡ _Type /signal for the live prediction or /help for commands._"
             )
             return self._send_message(chat_id, msg)
         except Exception as exc:
-            return self._send_message(chat_id, f"⚠️ Status check error: {exc}")
+            logger.warning("Telegram /status failed for %s: %s", chat_id, exc)
+            return self._send_message(chat_id, "⚠️ Status temporarily unavailable.")
 
     def send_help(self, chat_id: str | int) -> bool:
         """Send command reference menu."""
@@ -263,11 +280,11 @@ class TelegramBotService:
 
         chat = msg_obj.get("chat", {})
         chat_id = str(chat.get("id", ""))
-        if not chat_id:
+        if not chat_id or not _is_chat_authorized(chat_id):
             return
 
         sender = msg_obj.get("from", {})
-        first_name = sender.get("first_name", "Trader")
+        first_name = _escape_markdown(sender.get("first_name", "Trader"))
         text = str(msg_obj.get("text", "")).strip()
 
         # Channel announcement / setup

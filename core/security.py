@@ -14,16 +14,16 @@ import secrets
 from typing import Any
 
 SENSITIVE_KEY_PATTERNS = re.compile(
-    r"(password|token|secret|api_key|auth|bearer|credentials|private_key|access_key)",
+    r"(password|passwd|pwd|token|secret|api_key|apikey|auth|bearer|credentials|private_key|access_key)",
     re.IGNORECASE,
 )
 
-BEARER_PATTERN = re.compile(r"Bearer\s+([A-Za-z0-9_\-\./+=]{8,})", re.IGNORECASE)
+BEARER_PATTERN = re.compile(r"(?:Bearer|Basic)\s+([A-Za-z0-9_\-\./+=]{8,})", re.IGNORECASE)
 API_KEY_PATTERN = re.compile(r"(wg_[A-Za-z0-9_\-]{16,})", re.IGNORECASE)
 TELEGRAM_BOT_URL_PATTERN = re.compile(r"(https?://api\.telegram\.org/bot)([^/\s]+)", re.IGNORECASE)
 TELEGRAM_TOKEN_PATTERN = re.compile(r"\b(\d{8,12}:[A-Za-z0-9_-]{30,})\b")
 PASSWORD_ASSIGN_PATTERN = re.compile(
-    r"""(["']?(?:password|passwd|pwd|secret|token|api_key|apikey|access_key|private_key|auth|credentials)["']?\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,'"}]+))""",
+    r"""(["']?(?:password|passwd|pwd|secret|token|api_key|apikey|x-api-key|access_key|private_key|auth|credentials)["']?\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,'"}]+))""",
     re.IGNORECASE,
 )
 

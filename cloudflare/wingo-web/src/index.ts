@@ -4,6 +4,34 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 	new URL("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"),
 );
 
+const ACCESS_JWKS_CACHE = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+const MAX_EDGE_BODY_BYTES = 512 * 1024;
+const MAX_AUTH_BODY_BYTES = 32 * 1024;
+
+function getAccessJwks(cleanTeam: string): ReturnType<typeof createRemoteJWKSet> {
+	let cached = ACCESS_JWKS_CACHE.get(cleanTeam);
+	if (!cached) {
+		cached = createRemoteJWKSet(new URL(`${cleanTeam}/cdn-cgi/access/certs`));
+		ACCESS_JWKS_CACHE.set(cleanTeam, cached);
+	}
+	return cached;
+}
+
+async function readBoundedBody(request: Request, maxBytes: number): Promise<{ text?: string; tooLarge?: boolean }> {
+	const lenHdr = request.headers.get("Content-Length");
+	if (lenHdr) {
+		const declared = Number.parseInt(lenHdr, 10);
+		if (Number.isFinite(declared) && declared > maxBytes) {
+			return { tooLarge: true };
+		}
+	}
+	const buf = await request.arrayBuffer();
+	if (buf.byteLength > maxBytes) {
+		return { tooLarge: true };
+	}
+	return { text: textDecoder.decode(buf) };
+}
+
 const SENSITIVE_PATH_PREFIXES = [
 	"/docs",
 	"/redoc",
@@ -311,7 +339,7 @@ async function verifyCloudflareAccess(request: Request, env: Env): Promise<{ ema
 	}
 	try {
 		const cleanTeam = env.TEAM_DOMAIN.trim().replace(/\/+$/, "");
-		const jwks = createRemoteJWKSet(new URL(`${cleanTeam}/cdn-cgi/access/certs`));
+		const jwks = getAccessJwks(cleanTeam);
 		const { payload } = await jwtVerify(token, jwks, {
 			issuer: cleanTeam,
 			audience: env.POLICY_AUD,
@@ -407,15 +435,19 @@ async function proxyOriginJson(
 	try {
 		const upstream = await fetch(targetUrl, init);
 		const txt = await upstream.text();
+		const respHeaders = {
+			"Content-Type": "application/json; charset=utf-8",
+			"Cache-Control": "no-store",
+			"X-Content-Type-Options": "nosniff",
+			"X-Frame-Options": "DENY",
+			"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+			"Referrer-Policy": "strict-origin-when-cross-origin",
+			"Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+			"X-Correlation-ID": correlationId,
+		};
 		return new Response(txt, {
 			status: upstream.status,
-			headers: {
-				"Content-Type": "application/json; charset=utf-8",
-				"Cache-Control": "no-store",
-				"X-Content-Type-Options": "nosniff",
-				"X-Frame-Options": "DENY",
-				"X-Correlation-ID": correlationId,
-			},
+			headers: respHeaders,
 		});
 	} catch (err) {
 		const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -557,7 +589,11 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 		if (request.method !== "POST") {
 			return jsonResponse({ detail: "Method not allowed" }, 405);
 		}
-		const rawBody = await request.text();
+		const bodyRes = await readBoundedBody(request, MAX_EDGE_BODY_BYTES);
+		if (bodyRes.tooLarge) {
+			return jsonResponse({ detail: "Payload too large" }, 413);
+		}
+		const rawBody = bodyRes.text ?? "";
 		const sigHeader = request.headers.get("X-WinGo-Signature");
 		const okSig = await verifyTimestampedHmac(
 			rawBody,
@@ -629,15 +665,20 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 				"Cache-Control": "public, max-age=2, stale-while-revalidate=5",
 				"X-Content-Type-Options": "nosniff",
 				"X-Frame-Options": "DENY",
+				"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+				"Referrer-Policy": "strict-origin-when-cross-origin",
+				"Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 			},
 		});
 	}
 
 		// 4. Auth Session Endpoints (Firebase JWT + Turnstile CAPTCHA -> Signed HttpOnly Cookie)
 		if (path.startsWith("/api/auth/")) {
-			const { success } = await env.AUTH_ADMIN_LIMITER.limit({ key: `auth:${clientIp}` });
+			const isAuthRead = path === "/api/auth/me" && request.method === "GET";
+			const limiterBinding = isAuthRead ? env.PUBLIC_API_LIMITER : env.AUTH_ADMIN_LIMITER;
+			const { success } = await limiterBinding.limit({ key: `auth:${isAuthRead ? "r" : "w"}:${clientIp}` });
 			if (!success) {
-				return jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": "60" });
+				return jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": isAuthRead ? "10" : "60" });
 			}
 
 			if (path === "/api/auth/session" && request.method === "POST") {
@@ -647,9 +688,13 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 				if (!env.FIREBASE_PROJECT_ID || !env.SESSION_COOKIE_SECRET) {
 					return jsonResponse({ detail: "Authentication service not configured" }, 503);
 				}
+				const authBodyRes = await readBoundedBody(request, MAX_AUTH_BODY_BYTES);
+				if (authBodyRes.tooLarge) {
+					return jsonResponse({ detail: "Payload too large" }, 413);
+				}
 				let body: { idToken?: string; turnstileToken?: string };
 				try {
-					body = (await request.json()) as { idToken?: string; turnstileToken?: string };
+					body = JSON.parse(authBodyRes.text ?? "") as { idToken?: string; turnstileToken?: string };
 				} catch {
 					return jsonResponse({ detail: "Malformed JSON" }, 400);
 				}
@@ -766,6 +811,10 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 				if (!isSameOriginPost(request)) {
 					return jsonResponse({ detail: "Invalid CSRF Origin" }, 403);
 				}
+				const { success } = await env.AUTH_ADMIN_LIMITER.limit({ key: `wl:${clientIp}` });
+				if (!success) {
+					return jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": "60" });
+				}
 				await env.WINGO_USER_KV.delete(kvKey);
 				return jsonResponse({ deleted: true, items: [] }, 200, { Vary: "Cookie" });
 			}
@@ -777,9 +826,13 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 				if (!success) {
 					return jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": "60" });
 				}
+				const wlBodyRes = await readBoundedBody(request, MAX_AUTH_BODY_BYTES);
+				if (wlBodyRes.tooLarge) {
+					return jsonResponse({ detail: "Payload too large" }, 413);
+				}
 				let body: { items?: string[]; rawInput?: string; turnstileToken?: string };
 				try {
-					body = (await request.json()) as { items?: string[]; rawInput?: string; turnstileToken?: string };
+					body = JSON.parse(wlBodyRes.text ?? "") as { items?: string[]; rawInput?: string; turnstileToken?: string };
 				} catch {
 					return jsonResponse({ detail: "Malformed JSON" }, 400);
 				}
@@ -806,9 +859,11 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 
 		// 6. Owner-Only Double-Locked Admin Gateway (/api/admin/* -> Private Cloudflare Tunnel)
 		if (path.startsWith("/api/admin/")) {
-			const { success } = await env.AUTH_ADMIN_LIMITER.limit({ key: `adm:${clientIp}` });
+			const isAdminRead = request.method === "GET";
+			const adminLimiter = isAdminRead ? env.PUBLIC_API_LIMITER : env.AUTH_ADMIN_LIMITER;
+			const { success } = await adminLimiter.limit({ key: `adm:${isAdminRead ? "r" : "w"}:${clientIp}` });
 			if (!success) {
-				return jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": "60" });
+				return jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": isAdminRead ? "10" : "60" });
 			}
 			const accessRequired = Boolean(env.TEAM_DOMAIN && env.POLICY_AUD);
 			const accessUser = accessRequired ? await verifyCloudflareAccess(request, env) : { email: "firebase-owner-fallback" };
@@ -871,9 +926,13 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 					return jsonResponse({ detail: "Invalid CSRF Origin" }, 403);
 				}
 				if (path === "/api/admin/notifications/ack") {
+					const ackBodyRes = await readBoundedBody(request, MAX_AUTH_BODY_BYTES);
+					if (ackBodyRes.tooLarge) {
+						return jsonResponse({ detail: "Payload too large" }, 413);
+					}
 					let ackBody: { alert_id?: string };
 					try {
-						ackBody = (await request.json()) as { alert_id?: string };
+						ackBody = JSON.parse(ackBodyRes.text ?? "") as { alert_id?: string };
 					} catch {
 						return jsonResponse({ detail: "Malformed JSON" }, 400);
 					}
@@ -897,7 +956,11 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 					if (!canAccessAdminRoute(path, request.method, sessionRole)) {
 						return jsonResponse({ detail: "Owner/Admin role required for parameter changes" }, 403);
 					}
-					const rawBody = await request.text();
+					const postBodyRes = await readBoundedBody(request, MAX_AUTH_BODY_BYTES);
+					if (postBodyRes.tooLarge) {
+						return jsonResponse({ detail: "Payload too large" }, 413);
+					}
+					const rawBody = postBodyRes.text ?? "";
 					return proxyOriginJson(
 						`${originBase}${postSpec.upstreamPath}`,
 						{

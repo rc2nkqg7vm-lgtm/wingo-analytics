@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { GoalProgressBar } from "./GoalProgressBar.tsx";
+import { normalizeForecastSnapshot, type RawForecastPayload } from "../lib/forecastNormalizer.ts";
 
 export type HomeSubpage = "cockpit" | "bead_road" | "calibration" | "gpu_radar" | "strategy";
 
@@ -25,39 +26,6 @@ interface TelegramStatus {
 	bot_handle?: string;
 }
 
-interface ForecastLive {
-	forecast?: {
-		next_1?: {
-			period?: string;
-			predicted_digit?: number;
-			big_small?: string;
-			color?: string;
-			confidence?: number;
-			recommended_stake?: string;
-		};
-		predictions?: Array<{
-			horizon_label?: string;
-			period?: string;
-			big_small?: string;
-			color?: string;
-			predicted_digit?: number;
-			confidence?: number;
-		}>;
-		regime_info?: {
-			regime?: string;
-			p_momentum?: number;
-			p_alternation?: number;
-			p_diffusion?: number;
-		};
-		circuit_breaker?: { is_tripped?: boolean; reason?: string };
-		sniper_optimization?: {
-			status?: string;
-			recommended_stake?: string;
-			dual_leg_hedge?: { summary?: string; legs?: Array<Record<string, unknown>> };
-		};
-	};
-}
-
 interface NotificationAlert {
 	alert_id?: string;
 	severity?: string;
@@ -74,7 +42,7 @@ interface AdminControlDecksProps {
 
 export default function AdminControlDecks({ section, roleLabel }: AdminControlDecksProps) {
 	const [overview, setOverview] = useState<AdminOverview | null>(null);
-	const [forecast, setForecast] = useState<ForecastLive | null>(null);
+	const [forecast, setForecast] = useState<RawForecastPayload | null>(null);
 	const [tgStatus, setTgStatus] = useState<TelegramStatus | null>(null);
 	const [alerts, setAlerts] = useState<NotificationAlert[]>([]);
 	const [autoLearn, setAutoLearn] = useState<boolean>(true);
@@ -103,7 +71,7 @@ export default function AdminControlDecks({ section, roleLabel }: AdminControlDe
 				return;
 			}
 			setOverview((await ovRes.json()) as AdminOverview);
-			if (fcRes.ok) setForecast((await fcRes.json()) as ForecastLive);
+			if (fcRes.ok) setForecast((await fcRes.json()) as RawForecastPayload);
 			if (tgRes.ok) setTgStatus((await tgRes.json()) as TelegramStatus);
 			if (alRes.ok) {
 				const aData = (await alRes.json()) as { alerts?: NotificationAlert[] };
@@ -166,10 +134,10 @@ export default function AdminControlDecks({ section, roleLabel }: AdminControlDe
 	}, []);
 
 	const trainer = overview?.trainer;
-	const fc = forecast?.forecast;
-	const horizons = fc?.predictions || [];
-	const reg = fc?.regime_info;
-	const cb = fc?.circuit_breaker;
+	const normalizedFc = normalizeForecastSnapshot(forecast);
+	const horizons = normalizedFc.horizons;
+	const reg = normalizedFc.regimeInfo;
+	const cb = normalizedFc.circuitBreaker;
 
 	return (
 		<div style={{ marginTop: 18 }}>
@@ -362,12 +330,12 @@ export default function AdminControlDecks({ section, roleLabel }: AdminControlDe
 							<tbody>
 								{horizons.slice(0, 10).map((h, i) => (
 									<tr key={`${h.period || i}`}>
-										<td>{h.horizon_label || `NEXT-${i + 1}`}</td>
-										<td>{h.period || "-"}</td>
-										<td>{h.predicted_digit ?? "-"}</td>
-										<td>{h.big_small || "-"}</td>
-										<td>{h.color || "-"}</td>
-										<td>{typeof h.confidence === "number" ? `${(h.confidence * 100).toFixed(1)}%` : "-"}</td>
+										<td>{h.horizonLabel}</td>
+										<td>{h.period}</td>
+										<td>{h.predictedDigit ?? "-"}</td>
+										<td>{h.sizeLabel}</td>
+										<td>{h.colorLabel}</td>
+										<td>{typeof h.confidenceVal === "number" ? `${(h.confidenceVal * 100).toFixed(1)}%` : "-"}</td>
 									</tr>
 								))}
 							</tbody>
@@ -405,8 +373,8 @@ export default function AdminControlDecks({ section, roleLabel }: AdminControlDe
 						</p>
 					)}
 					<p className="wg-sub" style={{ marginTop: 6 }}>
-						Sniper Stake Directive: <strong>{fc?.sniper_optimization?.recommended_stake || fc?.next_1?.recommended_stake || "Standby"}</strong> ·{" "}
-						Dual-Leg Hedge: <strong>{fc?.sniper_optimization?.dual_leg_hedge?.summary || "Calculated on live sniper lock"}</strong>
+						Sniper Stake Directive: <strong>{normalizedFc.stakeDirective}</strong> ·{" "}
+						Dual-Leg Hedge: <strong>{normalizedFc.hedgeHeadline}</strong>
 					</p>
 				</section>
 			)}

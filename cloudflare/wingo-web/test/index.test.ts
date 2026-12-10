@@ -211,3 +211,45 @@ it("computes statistical research metrics, omissions, runs, and safe empty defau
 	expect(runs.longestBigRun).toBe(2);
 	expect(runs.currentStreak).toEqual({ label: "Big", length: 2 });
 });
+
+it("rejects oversized /internal/publish bodies and normalizes FastAPI live forecast fields", async () => {
+	const { normalizeForecastSnapshot } = await import("../src/client/lib/forecastNormalizer.ts");
+	const huge = "x".repeat(600 * 1024);
+	const res = await SELF.fetch("https://example.com/internal/publish", {
+		method: "POST",
+		body: huge,
+		headers: { "X-WinGo-Signature": "t=1,v1=" + "0".repeat(64) },
+	});
+	expect(res.status).toBe(413);
+
+	const normalized = normalizeForecastSnapshot({
+		forecast: {
+			next_1: {
+				period: "20261210100050101",
+				predicted_digit: 7,
+				predicted_size: "Big",
+				predicted_color: "Green",
+				predicted_size_prob: 0.64,
+				kelly_staking: { recommended_stake_units: 2 },
+			},
+			predictions: [
+				{
+					horizon_label: "NEXT-1",
+					period: "20261210100050101",
+					predicted_digit: 7,
+					predicted_size: "Big",
+					predicted_color: "Green",
+					predicted_size_prob: 0.64,
+				},
+			],
+			sniper_optimization: {
+				dual_leg_hedge: { strategy_headline: "Green (1.5u) + #7 (0.5u)" },
+			},
+		},
+	});
+	expect(normalized.horizons[0]?.sizeLabel).toBe("Big");
+	expect(normalized.horizons[0]?.colorLabel).toBe("Green");
+	expect(normalized.horizons[0]?.confidenceVal).toBe(0.64);
+	expect(normalized.stakeDirective).toBe("2u");
+	expect(normalized.hedgeHeadline).toBe("Green (1.5u) + #7 (0.5u)");
+});

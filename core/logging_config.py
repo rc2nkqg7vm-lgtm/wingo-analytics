@@ -65,15 +65,15 @@ def setup_production_logging(
     level: int = logging.INFO,
     max_bytes: int = 15 * 1024 * 1024,  # 15 MB
     backup_count: int = 5,
-    log_dir: Optional[Path] = None,
+    log_dir: Optional[str | Path] = None,
     attach_console: bool = True,
     enable_jsonl: bool = True,
 ) -> logging.Logger:
     """Initialize and return an enterprise-grade rotating logger with both text and JSONL sinks."""
-    target_dir = log_dir or _LOG_DIR
+    target_dir = (Path(log_dir) if log_dir is not None else _LOG_DIR).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
-    log_file_text = target_dir / f"{log_name}.log"
-    log_file_json = target_dir / f"{log_name}.jsonl"
+    log_file_text = (target_dir / f"{log_name}.log").resolve()
+    log_file_json = (target_dir / f"{log_name}.jsonl").resolve()
 
     root_logger = logging.getLogger()
     if root_logger.level > level or root_logger.level == logging.NOTSET:

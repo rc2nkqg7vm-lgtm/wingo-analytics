@@ -19,14 +19,17 @@ ALIASES: dict[str, set[str]] = {
 
 VALID_COLOUR_TOKENS: tuple[str, ...] = ("red", "green", "violet")
 MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
-_FORMULA_PREFIX_RE = re.compile(r"^[=+\-@\t\r]")
+MAX_UPLOAD_ROWS: int = 500_000
+MAX_DECOMPRESSED_RATIO_BYTES: int = 150 * 1024 * 1024
+_FORMULA_PREFIX_RE = re.compile(r"^[=+\-@\t\r\n]")
 
 
 def sanitize_spreadsheet_cell(value: object) -> object:
     """Neutralize leading spreadsheet formula triggers on untrusted string cells."""
     if not isinstance(value, str):
         return value
-    if value and _FORMULA_PREFIX_RE.match(value):
+    stripped = value.lstrip()
+    if value and (_FORMULA_PREFIX_RE.match(value) or (stripped and _FORMULA_PREFIX_RE.match(stripped))):
         return f"'{value}"
     return value
 
@@ -41,7 +44,6 @@ def _canonicalize_columns(frame: pd.DataFrame) -> pd.DataFrame:
     """Rename known column aliases and coalesce any colliding columns cleanly."""
     grouped: dict[str, list[str]] = {}
     passthrough: list[str] = []
-    seen_targets: set[str] = set()
 
     for col in frame.columns:
         clean = _clean_header(col)
@@ -52,7 +54,6 @@ def _canonicalize_columns(frame: pd.DataFrame) -> pd.DataFrame:
                 break
         if matched_target is not None:
             grouped.setdefault(matched_target, []).append(col)
-            seen_targets.add(matched_target)
         else:
             passthrough.append(col)
 
@@ -189,9 +190,24 @@ def _normalize_colour_cell(raw_value: object) -> tuple[str, list[str]]:
     return "|".join(canonical_order), invalid
 
 
+def _check_xlsx_zip_bomb(raw_bytes: bytes, max_uncompressed: int = MAX_DECOMPRESSED_RATIO_BYTES) -> None:
+    """Reject compressed .xlsx ZIP containers whose declared XML payloads exceed safe limits."""
+    import zipfile
+
+    if not zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+        return
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        total_uncompressed = sum(info.file_size for info in zf.infolist())
+        if total_uncompressed > max_uncompressed:
+            raise ValueError(
+                f"Decompressed workbook payload ({total_uncompressed} bytes) exceeds safety limit."
+            )
+
+
 def read_uploaded_file(uploaded_file: BinaryIO, filename: str, *, max_bytes: int = MAX_UPLOAD_BYTES) -> pd.DataFrame:
     """Read CSV, Excel, or Parquet content from an uploaded binary stream with size limits."""
-    suffix = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    safe_name = str(filename or "").strip()
+    suffix = safe_name.lower().rsplit(".", 1)[-1] if "." in safe_name else ""
     try:
         content = uploaded_file.read(max_bytes + 1)
     except TypeError:
@@ -199,15 +215,22 @@ def read_uploaded_file(uploaded_file: BinaryIO, filename: str, *, max_bytes: int
     if len(content) > max_bytes:
         raise ValueError(f"Uploaded file exceeds maximum allowed size ({max_bytes // (1024 * 1024)} MB).")
     if hasattr(uploaded_file, "seek"):
-        uploaded_file.seek(0)
+        try:
+            uploaded_file.seek(0)
+        except (io.UnsupportedOperation, OSError):
+            pass
     if suffix in {"xlsx", "xls"}:
-        frame = pd.read_excel(io.BytesIO(content), dtype=str)
+        if suffix == "xlsx":
+            _check_xlsx_zip_bomb(content)
+        frame = pd.read_excel(io.BytesIO(content), dtype=str, nrows=MAX_UPLOAD_ROWS + 1)
     elif suffix in {"csv", "txt"}:
-        frame = pd.read_csv(io.BytesIO(content), sep=None, engine="python", dtype=str)
+        frame = pd.read_csv(io.BytesIO(content), sep=None, engine="python", dtype=str, nrows=MAX_UPLOAD_ROWS + 1)
     elif suffix == "parquet":
         frame = pd.read_parquet(io.BytesIO(content))
     else:
         raise ValueError("Supported formats are .csv, .xlsx, .xls, and .parquet")
+    if len(frame) > MAX_UPLOAD_ROWS:
+        raise ValueError(f"Uploaded file exceeds maximum allowed row count ({MAX_UPLOAD_ROWS:,}).")
     canonical = _canonicalize_columns(frame)
     for col in canonical.columns:
         if canonical[col].dtype == object or str(canonical[col].dtype) == "string":
@@ -281,10 +304,13 @@ def normalize_records(
             frame["channel_id"] = inferred
 
     frame["_raw_number"] = frame["number"].astype("string")
-    numeric = pd.to_numeric(frame["number"], errors="coerce")
+    is_bool_val = frame["number"].map(lambda v: isinstance(v, bool)).fillna(False) | (
+        frame["_raw_number"].str.strip().str.lower().isin(["true", "false"]).fillna(False)
+    )
+    numeric = pd.to_numeric(frame["number"], errors="coerce").where(~is_bool_val)
     valid_int = numeric.notna() & (numeric % 1 == 0) & numeric.between(0, 9)
     digits_series = numeric.where(valid_int).astype("Int64")
-    fallback_num_mask = digits_series.isna() & numeric.isna() & frame["_raw_number"].notna()
+    fallback_num_mask = digits_series.isna() & numeric.isna() & ~is_bool_val & frame["_raw_number"].notna()
     if fallback_num_mask.any():
         for idx in frame.index[fallback_num_mask]:
             d = _extract_digit_cell(frame.at[idx, "number"])

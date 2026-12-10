@@ -24,7 +24,7 @@ from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
@@ -67,6 +67,17 @@ from time_service.clock import IST_DISPLAY_LABEL, filter_frame_by_time_window, f
 logger = logging.getLogger(__name__)
 
 
+def _apply_security_headers(resp: Response, correlation_id: str) -> Response:
+    resp.headers["X-Correlation-ID"] = correlation_id
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none';"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    resp.headers["X-XSS-Protection"] = "1; mode=block"
+    return resp
 class ParameterUpdatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     group: str = Field(..., min_length=1, max_length=64)
@@ -85,7 +96,7 @@ class BenchmarkRunPayload(BaseModel):
     families: Optional[list[str]] = None
     channel_id: Optional[str] = Field(default=None, max_length=64)
     window: str = Field(default="all", max_length=32)
-    calibration_method: str = Field(default="temperature", max_length=32)
+    calibration_method: Literal["temperature", "platt", "isotonic"] = "temperature"
     prefer_gpu: bool = True
     record_to_ledger: bool = True
 
@@ -97,7 +108,7 @@ class AlertAckPayload(BaseModel):
 
 class LiveTrainingStartPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    gpu_mode: str = Field(default="default", max_length=32)
+    gpu_mode: Literal["default", "pro", "high_performance"] = "default"
     auto_learn: bool = True
     prefer_gpu: bool = True
     run_immediate: bool = True
@@ -110,7 +121,7 @@ class TelegramTogglePayload(BaseModel):
 
 class TelegramModePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    mode: str = Field(..., min_length=1, max_length=32)
+    mode: Literal["continuous", "sniper_only"]
 
 
 def _telegram_status_snapshot(disp: AlertDispatcher) -> dict[str, Any]:
@@ -265,33 +276,29 @@ def create_app(
         cid = request.headers.get("X-Correlation-ID") or new_correlation_id()
         rate_key, has_proxy_hdr, tunnel_authorized = _extract_verified_client_key(request, tunnel_secret)
         if has_proxy_hdr and not tunnel_authorized:
-            return Response(
-                content='{"detail":"Untrusted proxy tunnel credentials"}',
-                status_code=403,
-                media_type="application/json",
-                headers={"X-Correlation-ID": cid},
+            return _apply_security_headers(
+                Response(
+                    content='{"detail":"Untrusted proxy tunnel credentials"}',
+                    status_code=403,
+                    media_type="application/json",
+                ),
+                cid,
             )
         if not request.url.path.startswith("/health") and not limiter.allow(rate_key):
-            return Response(
-                content='{"detail":"Rate limit exceeded"}',
-                status_code=429,
-                media_type="application/json",
-                headers={"X-Correlation-ID": cid, "Retry-After": "60"},
+            return _apply_security_headers(
+                Response(
+                    content='{"detail":"Rate limit exceeded"}',
+                    status_code=429,
+                    media_type="application/json",
+                    headers={"Retry-After": "60"},
+                ),
+                cid,
             )
         resp = await call_next(request)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         record_latency("api_request", elapsed_ms)
         wd.heartbeat("api", detail=f"{request.method} {request.url.path}")
-        resp.headers["X-Correlation-ID"] = cid
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["X-Frame-Options"] = "DENY"
-        resp.headers["Cache-Control"] = "no-store"
-        resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none';"
-        resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        resp.headers["X-XSS-Protection"] = "1; mode=block"
-        return resp
+        return _apply_security_headers(resp, cid)
 
     def _extract_token(
         authorization: Optional[str] = Header(default=None),
@@ -761,7 +768,7 @@ def create_app(
                     initialize_schema(conn)
             manifest = backups.create_backup(notes=payload.notes if payload else None)
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail=sanitize_log_message(f"Backup creation failed: {type(exc).__name__}")) from exc
         rbac.log_audit_event(actor=actor["username"], role=actor["role"], action="create_backup", resource=manifest["backup_id"], status="ok")
         return manifest
 
@@ -770,7 +777,7 @@ def create_app(
         try:
             res = backups.verify_restore_integrity(backup_id)
         except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise HTTPException(status_code=404, detail="Backup snapshot not found") from exc
         return res
 
     # ------------------------------------------------------------------
@@ -780,7 +787,7 @@ def create_app(
     @api.get("/api/v1/forecast/live")
     def api_forecast_live(
         refresh: bool = Query(default=False),
-        gpu_mode: Optional[str] = Query(default=None),
+        gpu_mode: Optional[Literal["default", "pro", "high_performance"]] = Query(default=None),
         _u: dict = Depends(_auth_dependency("Viewer")),
     ) -> dict[str, Any]:
         f = _get_fetcher()
@@ -926,6 +933,7 @@ def create_app(
 
     @api.post("/api/v1/system/kill")
     def api_system_kill(actor: dict = Depends(_auth_dependency("Admin"))) -> dict[str, Any]:
+        rbac.log_audit_event(actor=actor["username"], role=actor["role"], action="system_kill", resource="/api/v1/system/kill", status="ok")
         trainer.stop()
         res = stop_all_processes(
             terminate_self=True,

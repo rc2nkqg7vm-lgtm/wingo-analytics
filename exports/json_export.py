@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import platform
 import sys
 from typing import Any
@@ -27,6 +27,10 @@ def _sanitize_for_json(obj: Any) -> Any:
     if isinstance(obj, (float, np.floating)):
         f = float(obj)
         return f if math.isfinite(f) else None
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, (set, frozenset)):
+        return [_sanitize_for_json(v) for v in sorted(obj, key=str)]
     if isinstance(obj, pd.Timestamp):
         return None if pd.isna(obj) else obj.isoformat()
     if isinstance(obj, np.datetime64):
