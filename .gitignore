@@ -50,6 +50,11 @@ out_exports/
 docs/superpowers/
 .superpowers/
 
+# Rust build artifacts
+wingo-rs/target/
+**/*.rs.bk
+*.pdb
+
 # Cloudflare Worker build outputs & local secrets
 cloudflare/wingo-web/node_modules/
 cloudflare/wingo-web/.cloudflare/
