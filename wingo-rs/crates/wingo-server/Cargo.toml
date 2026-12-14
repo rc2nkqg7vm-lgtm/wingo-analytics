@@ -1,0 +1,42 @@
+[package]
+name = "wingo-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wingo-server"
+path = "src/bin/wingo_server.rs"
+
+[[bin]]
+name = "wingo-supervisor"
+path = "src/bin/wingo_supervisor.rs"
+
+[[bin]]
+name = "wingo-health"
+path = "src/bin/wingo_health.rs"
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+duckdb.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+wingo-core.workspace = true
+wingo-ingest.workspace = true
+wingo-math.workspace = true
+wingo-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
