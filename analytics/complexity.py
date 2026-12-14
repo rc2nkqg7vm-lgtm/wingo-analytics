@@ -23,8 +23,14 @@ def _validate_df(df: pd.DataFrame, min_rows: int = 30) -> bool:
     return "number" in df.columns
 
 
+from core.rust_accel import HAS_WINGO_RUST, wingo_rs
+
+
 def _lz76_count(s: str) -> tuple[int, list[int]]:
-    """Compute exact Lempel-Ziv 1976 phrase count and growth trajectory using C-accelerated substring search."""
+    """Compute exact Lempel-Ziv 1976 phrase count and growth trajectory using Rust or C-accelerated search."""
+    if HAS_WINGO_RUST and wingo_rs is not None:
+        c, traj = wingo_rs.lz76_count_py(s)
+        return int(c), list(traj)
     n = len(s)
     if n == 0:
         return 0, []

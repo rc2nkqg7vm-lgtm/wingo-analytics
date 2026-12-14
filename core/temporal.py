@@ -48,12 +48,17 @@ def parse_yaarwin_period(period: object) -> Optional[tuple[dt.date, str, int, in
     return draw_date, series_code, seq, daily_max
 
 
+from core.rust_accel import HAS_WINGO_RUST, wingo_rs
+
+
 def advance_yaarwin_period(period: object, steps: int = 1) -> Optional[str]:
     """Advance (or rewind if ``steps < 0``) a YaarWin period across daily rollovers.
 
     Handles exact midnight transitions cleanly, e.g.:
     ``20261111100052880`` + 1 -> ``20261112100050001``.
     """
+    if HAS_WINGO_RUST and wingo_rs is not None:
+        return wingo_rs.advance_yaarwin_period_py(str(period or ""), int(steps))
     parsed = parse_yaarwin_period(period)
     if parsed is None:
         return None

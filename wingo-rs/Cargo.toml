@@ -6,6 +6,7 @@ members = [
     "crates/wingo-store",
     "crates/wingo-ingest",
     "crates/wingo-server",
+    "crates/wingo-py",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ hmac = "0.12"
 md-5 = "0.10"
 parking_lot = "0.12"
 pbkdf2 = { version = "0.12", features = ["simple"] }
+pyo3 = { version = "0.24", features = ["extension-module", "generate-import-lib"] }
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
