@@ -1,8 +1,16 @@
 pub mod changepoint;
 pub mod complexity;
+pub mod conformal;
+pub mod features;
+pub mod hedging;
+pub mod hmm;
+pub mod markov;
 pub mod omission;
+pub mod ppm;
 pub mod prng;
 pub mod randomness;
+pub mod scorecard;
+pub mod sniper;
 pub mod sprt;
 pub mod topological;
 pub mod wavelet;
