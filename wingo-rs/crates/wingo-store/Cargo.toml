@@ -1,0 +1,22 @@
+[package]
+name = "wingo-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+duckdb.workspace = true
+fs2.workspace = true
+hex.workspace = true
+hmac.workspace = true
+parking_lot.workspace = true
+pbkdf2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+wingo-core.workspace = true
