@@ -2,7 +2,9 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 use tempfile::TempDir;
 use wingo_ingest::clock::{format_ist_timestamp, parse_yaarwin_service_time_utc, TimeService};
-use wingo_ingest::edge_publisher::{build_sanitized_public_snapshot, sign_edge_payload, verify_edge_signature};
+use wingo_ingest::edge_publisher::{
+    build_sanitized_public_snapshot, sign_edge_payload, verify_edge_signature, EdgeSnapshotPublisher,
+};
 use wingo_ingest::queue::PersistentBoundedQueue;
 use wingo_ingest::sources::{MultiSourceIngestionManager, SourceDescriptor};
 use wingo_ingest::telegram::{escape_markdown, is_chat_authorized};
@@ -124,25 +126,33 @@ fn edge_hmac_vector_sanitization_and_telegram_escaping() {
     assert!(hdr.starts_with("t=1700000000,v1="));
     assert!(verify_edge_signature(body, "super-secret", &hdr, 60.0, Some(1_700_000_010.0)));
     assert!(!verify_edge_signature(body, "super-secret", &hdr, 60.0, Some(1_700_000_120.0)));
+    assert!(!verify_edge_signature(body, "super-secret", "t=NaN,v1=abc", 60.0, Some(1_700_000_010.0)));
+    assert!(EdgeSnapshotPublisher::new("http://169.254.169.254/latest".into(), "sec".into()).is_err());
 
     let snap = build_sanitized_public_snapshot(
         &json!({
-            "next_1": {
-                "period": "20261215100050001",
-                "predicted_size": "Big",
-                "predicted_color": "Green",
-                "confidence_tier": "A+ Tier",
-                "top3_digits": [{"digit": 7, "prob": 0.2}]
+            "forecast": {
+                "next_1": {
+                    "period": "20261215100050001",
+                    "predicted_size": "Big",
+                    "predicted_color": "Green",
+                    "confidence_tier": "A+ Tier",
+                    "top3_digits": [{"digit": 7, "prob": 0.2}]
+                }
             },
+            "sniper_pareto_gate": {"conviction_tier": "A+ Tier"},
             "secret_model_weights": [1, 2, 3]
         }),
-        &[],
+        &[json!({"period": "20261215100050000", "number": 7, "colors": "Green"})],
         &json!({"total_audited": 100, "size_accuracy_pct": 54.2}),
-        &json!({"synced": true, "offset_ms": 12.0}),
+        &json!({"synchronized": true, "offset_ms": 12.0, "period": "20261215100050001", "countdown_s": 12}),
         30,
     );
     assert!(snap.get("secret_model_weights").is_none());
     assert_eq!(snap["next_1_summary"]["conviction_tier"], json!("SNIPER"));
+    assert_eq!(snap["recent_draws"][0]["color"], json!("Green"));
+    assert_eq!(snap["clock"]["synced"], json!(true));
+    assert_eq!(snap["clock"]["countdown_s"], json!(12));
 
     assert_eq!(escape_markdown("a*b_c`d[e](f)"), r"a\*b\_c\`d\[e\]\(f\)");
     assert!(is_chat_authorized("12345", "12345,67890"));

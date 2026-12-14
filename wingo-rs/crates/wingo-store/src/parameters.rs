@@ -285,6 +285,7 @@ pub struct ParameterManager {
     pub db_path: PathBuf,
     specs: BTreeMap<(String, String), ParameterSpec>,
     values: RwLock<BTreeMap<(String, String), Value>>,
+    last_db_sig: parking_lot::Mutex<Option<(std::time::SystemTime, u64)>>,
 }
 
 impl ParameterManager {
@@ -300,6 +301,7 @@ impl ParameterManager {
             db_path,
             specs,
             values: RwLock::new(defaults),
+            last_db_sig: parking_lot::Mutex::new(None),
         };
         mgr.load_latest_from_db();
         mgr
@@ -308,6 +310,15 @@ impl ParameterManager {
     pub fn load_latest_from_db(&self) {
         if !self.db_path.exists() {
             return;
+        }
+        let sig = std::fs::metadata(&self.db_path)
+            .ok()
+            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+        {
+            let guard = self.last_db_sig.lock();
+            if sig.is_some() && *guard == sig {
+                return;
+            }
         }
         let Ok(rows) = scoped_connection(&self.db_path, true, 3.0, |conn| {
             if !table_exists(conn, "parameter_history")? {
@@ -342,6 +353,7 @@ impl ParameterManager {
                 guard.insert(key, parsed);
             }
         }
+        *self.last_db_sig.lock() = sig;
     }
 
     fn validate_value(&self, spec: &ParameterSpec, raw: &Value) -> Result<Value, StoreError> {
@@ -488,15 +500,12 @@ impl ParameterManager {
             .get(&lookup)
             .ok_or_else(|| StoreError::NotFound(format!("Unknown parameter '{group}.{key}'")))?;
         let validated = self.validate_value(spec, &new_value)?;
-
         let old_val = {
-            let mut guard = self.values.write();
-            let old = guard
+            let guard = self.values.read();
+            guard
                 .get(&lookup)
                 .cloned()
-                .unwrap_or_else(|| spec.default.clone());
-            guard.insert(lookup, validated.clone());
-            old
+                .unwrap_or_else(|| spec.default.clone())
         };
 
         let cid = format!("prm_{}", &Uuid::new_v4().simple().to_string()[..10]);
@@ -523,6 +532,11 @@ impl ParameterManager {
             )?;
             Ok(())
         })?;
+
+        self.values.write().insert(lookup, validated.clone());
+        *self.last_db_sig.lock() = std::fs::metadata(&self.db_path)
+            .ok()
+            .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
 
         Ok(ParameterChange {
             change_id: cid,

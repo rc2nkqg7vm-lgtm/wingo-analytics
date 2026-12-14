@@ -264,3 +264,70 @@ async fn rbac_enforcement_and_all_44_routes_registered() {
         .unwrap();
     assert_eq!(r_kill.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn non_loopback_peer_and_proxied_metrics_require_auth() {
+    let dir = TempDir::new().unwrap();
+    let (db_path, viewer_tok, _, _) = seed_db(&dir);
+    let app = build_router(AppState::new(ServerConfig {
+        db_path,
+        tunnel_secret: String::new(),
+        trust_cf_headers: true,
+        hardened_mode: false,
+        rate_limit_per_min: 100,
+        ml_sidecar_url: None,
+    }));
+
+    // Non-loopback peer IP must not receive local admin bypass even when hardened_mode == false
+    let r_remote = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/parameters")
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [203, 0, 113, 50],
+                    4567,
+                ))))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_remote.status(), StatusCode::UNAUTHORIZED);
+
+    // Proxied /metrics requires auth even when hardened_mode == false
+    let r_metrics_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header("CF-Connecting-IP", "203.0.113.50")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_metrics_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let r_metrics_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header("CF-Connecting-IP", "203.0.113.50")
+                .header("X-API-Key", &viewer_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_metrics_ok.status(), StatusCode::OK);
+
+    let r_health = app
+        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r_health.status(), StatusCode::OK);
+    let hb = json_body(r_health).await;
+    assert_eq!(hb["database_ok"], json!(true));
+}

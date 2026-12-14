@@ -102,6 +102,11 @@ fn conformal_sniper_and_hedging_match_python() {
     assert_eq!(tripped.conviction_tier, "STANDBY");
     assert_eq!(tripped.recommended_action, "CAPITAL_PRESERVED");
 
+    let mut with_abstained = vec![AuditRound { size_hit: Some(true), unit_pnl: None }; 6];
+    with_abstained.extend(vec![AuditRound { size_hit: None, unit_pnl: Some(0.0) }; 10]);
+    let not_tripped = gate.evaluate(0.92, 1, 0.20, "Big", 0.80, Some(&with_abstained));
+    assert!(not_tripped.is_sniper_active);
+
     let hedge = compute_dual_leg_hedge(
         &HedgeInput {
             predicted_size: "Big".into(),

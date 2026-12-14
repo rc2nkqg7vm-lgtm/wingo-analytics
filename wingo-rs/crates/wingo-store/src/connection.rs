@@ -79,6 +79,48 @@ pub fn is_duckdb_lock_message(msg: &str) -> bool {
         || low.contains("different configuration")
 }
 
+struct IpcLockGuard {
+    key: String,
+    locked_file: Option<std::fs::File>,
+}
+
+impl Drop for IpcLockGuard {
+    fn drop(&mut self) {
+        HELD_IPC_LOCKS.with(|h| {
+            let mut map = h.borrow_mut();
+            if let Some(cnt) = map.get_mut(&self.key) {
+                *cnt = cnt.saturating_sub(1);
+                if *cnt == 0 {
+                    map.remove(&self.key);
+                }
+            }
+        });
+        if let Some(file) = self.locked_file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+fn canonical_lock_path(db_path: &Path) -> std::io::Result<PathBuf> {
+    let abs = if db_path.is_absolute() {
+        db_path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(db_path)
+    };
+    let file_name = abs
+        .file_name()
+        .map(|s| format!("{}.ipc_lock", s.to_string_lossy()))
+        .unwrap_or_else(|| "wingo.duckdb.ipc_lock".into());
+    if let Some(parent) = abs.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+        let canon_parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        return Ok(canon_parent.join(file_name));
+    }
+    Ok(abs.with_file_name(file_name))
+}
+
 pub fn ipc_lock<F, T>(db_path: &Path, timeout_secs: f64, f: F) -> Result<T, StoreError>
 where
     F: FnOnce() -> Result<T, StoreError>,
@@ -86,16 +128,7 @@ where
     if db_path == Path::new(":memory:") {
         return f();
     }
-    let file_name = db_path
-        .file_name()
-        .map(|s| format!("{}.ipc_lock", s.to_string_lossy()))
-        .unwrap_or_else(|| "wingo.duckdb.ipc_lock".into());
-    let lock_path = db_path.with_file_name(file_name);
-    if let Some(parent) = lock_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
+    let lock_path = canonical_lock_path(db_path)?;
 
     let key = lock_path.to_string_lossy().to_string();
     let proc_lock = IN_PROC_LOCKS.get(&key);
@@ -137,23 +170,9 @@ where
     HELD_IPC_LOCKS.with(|h| {
         *h.borrow_mut().entry(key.clone()).or_insert(0) += 1;
     });
+    let _ipc_guard = IpcLockGuard { key, locked_file };
 
-    let result = f();
-
-    HELD_IPC_LOCKS.with(|h| {
-        let mut map = h.borrow_mut();
-        if let Some(cnt) = map.get_mut(&key) {
-            *cnt = cnt.saturating_sub(1);
-            if *cnt == 0 {
-                map.remove(&key);
-            }
-        }
-    });
-    if let Some(file) = locked_file {
-        let _ = file.unlock();
-    }
-
-    result
+    f()
 }
 
 fn open_duckdb_with_retry(

@@ -114,9 +114,16 @@ pub fn validate_external_url(url: &str, allow_localhost: bool) -> bool {
     }
 
     let host_only = if let Some(stripped) = authority.strip_prefix('[') {
-        let Some((inner, _after)) = stripped.split_once(']') else {
+        let Some((inner, after)) = stripped.split_once(']') else {
             return false;
         };
+        if !after.is_empty()
+            && !after
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
         inner
     } else {
         authority.split(':').next().unwrap_or("")
@@ -136,5 +143,12 @@ pub fn validate_external_url(url: &str, allow_localhost: bool) -> bool {
     if let Ok(ip) = clean_host.parse::<IpAddr>() {
         return !is_disallowed_ip(ip);
     }
-    clean_host.contains('.') || allow_localhost
+    // Reject octal/hex/shortened IPv4 notations (e.g. 0177.0.0.1, 127.1, 0x7f000001)
+    let is_numeric_or_hex_host = clean_host
+        .split('.')
+        .all(|lbl| !lbl.is_empty() && (lbl.bytes().all(|b| b.is_ascii_digit()) || lbl.starts_with("0x")));
+    if is_numeric_or_hex_host {
+        return false;
+    }
+    clean_host.contains('.')
 }

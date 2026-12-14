@@ -90,6 +90,10 @@ fn ssrf_secret_masking_and_latex_escape() {
     assert!(!validate_external_url("https://100.64.0.1/hook", false));
     assert!(!validate_external_url("https://localhost./api", false));
     assert!(!validate_external_url("http://example.com/api", false));
+    assert!(!validate_external_url("https://[::1]evil.com/admin", true));
+    assert!(!validate_external_url("https://0177.0.0.1/admin", true));
+    assert!(!validate_external_url("https://127.1/admin", true));
+    assert!(!validate_external_url("https://metadata/computeMetadata/v1/", true));
     assert!(validate_external_url("https://api.yaarwapi62in.com/api/webapi", false));
     assert!(validate_external_url("http://127.0.0.1:8000/hook", true));
 

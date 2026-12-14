@@ -8,6 +8,7 @@ standalone, and gracefully degrades to pure-Rust Markov/HMM if unavailable.
 from __future__ import annotations
 
 import argparse
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -21,6 +22,8 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 logger = logging.getLogger("wingo_ml_sidecar")
+_ALLOWED_GPU_MODES = frozenset({"default", "pro", "high_performance"})
+_ALLOWED_CALIBRATION = frozenset({"temperature", "platt", "isotonic", "none"})
 
 
 def _safe_json_response(payload: Any) -> bytes:
@@ -41,90 +44,134 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _check_secret(self) -> bool:
+        expected = os.environ.get("WINGO_ML_SIDECAR_SECRET", "").strip()
+        if not expected:
+            return True
+        provided = (self.headers.get("X-WinGo-Sidecar-Secret") or "").strip()
+        return bool(provided and hmac.compare_digest(provided, expected))
+
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or "0")
-        if length <= 0:
-            return {}
-        raw = self.rfile.read(min(length, 2_000_000))
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
         try:
-            parsed = json.loads(raw.decode("utf-8"))
-            return parsed if isinstance(parsed, dict) else {}
-        except Exception:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("Invalid Content-Length header") from exc
+        if length < 0 or length > 2_000_000:
+            raise ValueError("Content-Length out of range (max 2MB)")
+        if length == 0:
             return {}
+        raw = self.rfile.read(length)
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("Request JSON must be an object")
+        return parsed
 
     def do_GET(self) -> None:
-        if self.path == "/health":
-            from analytics.gpu_models import get_gpu_accelerator_info
-
-            self._send_json(200, {"status": "alive", "gpu": get_gpu_accelerator_info()})
+        if not self._check_secret():
+            self._send_json(403, {"detail": "unauthorized"})
             return
-        if self.path == "/gpu/status":
-            from compute.gpu_manager import get_gpu_compute_manager
+        try:
+            if self.path == "/health":
+                from analytics.gpu_models import get_gpu_accelerator_info
 
-            mgr = get_gpu_compute_manager()
-            self._send_json(
-                200,
-                {
-                    "hardware": mgr.get_hardware_snapshot(run_library_smoke=False).to_dict(),
-                    "jobs": mgr.list_jobs(limit=20),
-                },
-            )
-            return
-        if self.path == "/models/families":
-            from ml.registry_models import FAST_CORE_FAMILIES, MODEL_CATALOG, list_model_families
+                self._send_json(200, {"status": "alive", "gpu": get_gpu_accelerator_info()})
+                return
+            if self.path == "/gpu/status":
+                from compute.gpu_manager import get_gpu_compute_manager
 
-            self._send_json(
-                200,
-                {
-                    "count": len(MODEL_CATALOG),
-                    "fast_core_families": list(FAST_CORE_FAMILIES),
-                    "families": list_model_families(),
-                },
-            )
-            return
-        if self.path == "/forecast/live":
-            from services.live_trainer import get_live_trainer
+                mgr = get_gpu_compute_manager()
+                self._send_json(
+                    200,
+                    {
+                        "hardware": mgr.get_hardware_snapshot(run_library_smoke=False).to_dict(),
+                        "jobs": mgr.list_jobs(limit=20),
+                    },
+                )
+                return
+            if self.path == "/models/families":
+                from ml.registry_models import FAST_CORE_FAMILIES, MODEL_CATALOG, list_model_families
 
-            trainer = get_live_trainer()
-            snap = trainer.get_latest_snapshot() or {}
-            self._send_json(200, snap)
-            return
-        self._send_json(404, {"detail": "not_found"})
+                self._send_json(
+                    200,
+                    {
+                        "count": len(MODEL_CATALOG),
+                        "fast_core_families": list(FAST_CORE_FAMILIES),
+                        "families": list_model_families(),
+                    },
+                )
+                return
+            if self.path == "/forecast/live":
+                from services.live_trainer import get_live_trainer
+
+                trainer = get_live_trainer()
+                snap = trainer.get_latest_snapshot() or {}
+                self._send_json(200, snap)
+                return
+            self._send_json(404, {"detail": "not_found"})
+        except Exception as exc:
+            logger.exception("Sidecar GET failed cleanly")
+            self._send_json(500, {"detail": f"sidecar_error:{type(exc).__name__}"})
 
     def do_POST(self) -> None:
-        body = self._read_json_body()
-        if self.path == "/models/benchmark":
-            from database.connection import get_db_path, scoped_connection
-            from database.repository import load_all_records
-            from ml.registry_models import FAST_CORE_FAMILIES, run_unified_model_benchmark
+        if not self._check_secret():
+            self._send_json(403, {"detail": "unauthorized"})
+            return
+        try:
+            body = self._read_json_body()
+        except ValueError as exc:
+            self._send_json(400, {"detail": str(exc)})
+            return
+        except Exception:
+            self._send_json(400, {"detail": "Malformed JSON body"})
+            return
 
-            db = get_db_path()
-            if not db.exists():
-                self._send_json(404, {"detail": "no_database"})
+        try:
+            if self.path == "/models/benchmark":
+                from database.connection import get_db_path, scoped_connection
+                from database.repository import load_all_records
+                from ml.registry_models import FAST_CORE_FAMILIES, MODEL_CATALOG, run_unified_model_benchmark
+
+                cal_method = str(body.get("calibration_method") or "temperature").strip().lower()
+                if cal_method not in _ALLOWED_CALIBRATION:
+                    self._send_json(400, {"detail": "invalid_calibration_method"})
+                    return
+                raw_fams = body.get("families")
+                families = [str(f) for f in raw_fams if str(f) in MODEL_CATALOG] if isinstance(raw_fams, list) else list(FAST_CORE_FAMILIES)
+                db = get_db_path()
+                if not db.exists():
+                    self._send_json(404, {"detail": "no_database"})
+                    return
+                with scoped_connection(db, read_only=True, timeout=5.0) as conn:
+                    df = load_all_records(conn)
+                res = run_unified_model_benchmark(
+                    df,
+                    families=families,
+                    calibration_method=cal_method,
+                    prefer_gpu=bool(body.get("prefer_gpu", True)),
+                )
+                out = {k: v for k, v in res.items() if k != "fitted_models"}
+                self._send_json(200, out)
                 return
-            with scoped_connection(db, read_only=True, timeout=5.0) as conn:
-                df = load_all_records(conn)
-            res = run_unified_model_benchmark(
-                df,
-                families=body.get("families") or list(FAST_CORE_FAMILIES),
-                calibration_method=str(body.get("calibration_method") or "temperature"),
-                prefer_gpu=bool(body.get("prefer_gpu", True)),
-            )
-            out = {k: v for k, v in res.items() if k != "fitted_models"}
-            self._send_json(200, out)
-            return
-        if self.path == "/forecast/trigger":
-            from services.live_trainer import get_live_trainer
+            if self.path == "/forecast/trigger":
+                from services.live_trainer import get_live_trainer
 
-            trainer = get_live_trainer()
-            snap = trainer.train_and_forecast_once(
-                gpu_mode=body.get("gpu_mode"),
-                prefer_gpu=bool(body.get("prefer_gpu", True)),
-                force_retrain=True,
-            )
-            self._send_json(200, snap)
-            return
-        self._send_json(404, {"detail": "not_found"})
+                raw_mode = body.get("gpu_mode")
+                if raw_mode is not None and str(raw_mode) not in _ALLOWED_GPU_MODES:
+                    self._send_json(400, {"detail": "invalid_gpu_mode"})
+                    return
+                trainer = get_live_trainer()
+                snap = trainer.train_and_forecast_once(
+                    gpu_mode=str(raw_mode) if raw_mode is not None else None,
+                    prefer_gpu=bool(body.get("prefer_gpu", True)),
+                    force_retrain=True,
+                )
+                self._send_json(200, snap)
+                return
+            self._send_json(404, {"detail": "not_found"})
+        except Exception as exc:
+            logger.exception("Sidecar POST failed cleanly")
+            self._send_json(500, {"detail": f"sidecar_error:{type(exc).__name__}"})
 
 
 def main() -> int:

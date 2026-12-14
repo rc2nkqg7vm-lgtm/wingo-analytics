@@ -58,12 +58,16 @@ impl SniperParetoGate {
     }
 
     pub fn evaluate_circuit_breaker(&self, recent_audits: &[AuditRound]) -> (bool, String) {
-        if recent_audits.is_empty() {
-            return (false, "No recent audit history".into());
+        let executed: Vec<&AuditRound> = recent_audits
+            .iter()
+            .filter(|a| a.size_hit.is_some() || a.unit_pnl.is_some_and(|p| p != 0.0))
+            .collect();
+        if executed.is_empty() {
+            return (false, "No executed bet history (standby preserved)".into());
         }
 
         let mut head_losses = 0usize;
-        for a in recent_audits {
+        for a in &executed {
             if a.is_loss() {
                 head_losses += 1;
             } else if a.is_win() {
@@ -73,7 +77,7 @@ impl SniperParetoGate {
 
         let mut tail_losses = 0usize;
         if head_losses < 4 {
-            for a in recent_audits.iter().rev() {
+            for a in executed.iter().rev() {
                 if a.is_loss() {
                     tail_losses += 1;
                 } else if a.is_win() {
@@ -90,8 +94,8 @@ impl SniperParetoGate {
             );
         }
 
-        let win_len = recent_audits.len().min(15);
-        let window = &recent_audits[..win_len];
+        let win_len = executed.len().min(15);
+        let window = &executed[..win_len];
         if window.len() >= 6 {
             let wins = window.iter().filter(|a| a.is_win()).count();
             let win_rate = wins as f64 / window.len() as f64;

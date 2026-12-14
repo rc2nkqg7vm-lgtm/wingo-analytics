@@ -6,12 +6,15 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 use subtle::ConstantTimeEq;
 use wingo_store::auth::{AuditEvent, AuthUser, RBACManager};
+
+#[derive(Clone, Copy, Debug)]
+pub struct PeerIp(pub IpAddr);
 
 const PROXY_HEADERS: [&str; 5] = [
     "cf-connecting-ip",
@@ -110,15 +113,17 @@ pub fn extract_verified_client_key(
 
 pub async fn security_middleware(
     State(state): State<Arc<AppState>>,
-    req: Request<Body>,
+    mut req: Request<Body>,
     next: Next,
 ) -> Response {
     let t0 = Instant::now();
-    let peer_ip = req
+    let peer_addr = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip().to_string())
-        .unwrap_or_else(|| "127.0.0.1".into());
+        .map(|ci| ci.0.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let peer_ip = peer_addr.to_string();
+    req.extensions_mut().insert(PeerIp(peer_addr));
     let cid = req
         .headers()
         .get("X-Correlation-ID")
@@ -189,13 +194,15 @@ pub fn extract_api_token(headers: &HeaderMap) -> Option<String> {
 pub fn authorize_request(
     state: &AppState,
     headers: &HeaderMap,
+    peer_ip: IpAddr,
     method: &str,
     path: &str,
     required_role: &str,
 ) -> Result<AuthUser, (StatusCode, String)> {
+    let peer_str = peer_ip.to_string();
     let (_, has_proxy_hdr, tunnel_authorized) = extract_verified_client_key(
         headers,
-        "127.0.0.1",
+        &peer_str,
         &state.config.tunnel_secret,
         state.config.trust_cf_headers,
     );
@@ -206,7 +213,7 @@ pub fn authorize_request(
         ));
     }
 
-    let is_local = !state.config.hardened_mode && !has_proxy_hdr;
+    let is_local = !state.config.hardened_mode && !has_proxy_hdr && peer_ip.is_loopback();
     let param_auth_req = state
         .params
         .get("operations", "auth_required")

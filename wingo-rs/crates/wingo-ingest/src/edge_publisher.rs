@@ -6,6 +6,7 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
+use wingo_core::security::validate_external_url;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -52,26 +53,30 @@ pub fn verify_edge_signature(
     let (Some(ts_raw), Some(v1_raw)) = (parts.get("t"), parts.get("v1")) else {
         return false;
     };
-    let Ok(ts_val) = ts_raw.parse::<f64>() else {
+    let Ok(ts_val) = ts_raw.parse::<i64>() else {
         return false;
     };
+    if !max_skew_s.is_finite() || max_skew_s < 0.0 {
+        return false;
+    }
     let now = now_ts.unwrap_or_else(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0)
     });
-    if (now - ts_val).abs() > max_skew_s {
+    if !now.is_finite() || (now - (ts_val as f64)).abs() > max_skew_s {
         return false;
     }
-    let Ok((_, expected_hdr)) = sign_edge_payload(body_bytes, secret, Some(ts_val as i64)) else {
+    let Ok((_, expected_hdr)) = sign_edge_payload(body_bytes, secret, Some(ts_val)) else {
         return false;
     };
     let Some((_, expected_v1)) = expected_hdr.split_once(",v1=") else {
         return false;
     };
-    v1_raw.len() == expected_v1.len()
-        && bool::from(v1_raw.as_bytes().ct_eq(expected_v1.as_bytes()))
+    let v1_norm = v1_raw.trim().to_ascii_lowercase();
+    v1_norm.len() == expected_v1.len()
+        && bool::from(v1_norm.as_bytes().ct_eq(expected_v1.as_bytes()))
 }
 
 pub fn build_sanitized_public_snapshot(
@@ -97,14 +102,19 @@ pub fn build_sanitized_public_snapshot(
                 "period": period,
                 "number": num,
                 "big_small": d.get("big_small").and_then(Value::as_str).unwrap_or(if num >= 5 { "Big" } else { "Small" }),
-                "colors": d.get("colors").and_then(Value::as_str).unwrap_or(""),
+                "color": d.get("color").or_else(|| d.get("colors")).and_then(Value::as_str).unwrap_or(""),
             }))
         })
         .collect();
 
-    let next1_raw = forecast.get("next_1").unwrap_or(&Value::Null);
-    let raw_tier = forecast
-        .get("sniper_gate")
+    let next1_raw = forecast
+        .get("next_1")
+        .or_else(|| forecast.get("forecast").and_then(|f| f.get("next_1")))
+        .unwrap_or(&Value::Null);
+    let gate_obj = forecast
+        .get("sniper_pareto_gate")
+        .or_else(|| forecast.get("sniper_gate"));
+    let raw_tier = gate_obj
         .and_then(|g| g.get("conviction_tier"))
         .and_then(Value::as_str)
         .or_else(|| next1_raw.get("confidence_tier").and_then(Value::as_str))
@@ -176,7 +186,11 @@ pub fn build_sanitized_public_snapshot(
         "generated_at_ist": generated_at,
         "timezone": IST_DISPLAY_LABEL,
         "clock": {
-            "synced": clock.get("synced").and_then(Value::as_bool).unwrap_or(false),
+            "period": clock.get("period").and_then(Value::as_str).unwrap_or(""),
+            "countdown_s": clock.get("countdown_s").and_then(Value::as_i64).unwrap_or(0),
+            "phase": clock.get("phase").and_then(Value::as_str).unwrap_or("OPEN"),
+            "server_time_ist": clock.get("server_time_ist").and_then(Value::as_str).unwrap_or(&now_ist_string()),
+            "synced": clock.get("synced").or_else(|| clock.get("synchronized")).and_then(Value::as_bool).unwrap_or(false),
             "offset_ms": clock.get("offset_ms").and_then(Value::as_f64).unwrap_or(0.0),
         },
         "recent_draws": sanitized_draws,
@@ -199,6 +213,11 @@ pub struct EdgeSnapshotPublisher {
 
 impl EdgeSnapshotPublisher {
     pub fn new(publish_url: String, secret: String) -> Result<Self, IngestError> {
+        if !validate_external_url(&publish_url, true) {
+            return Err(IngestError::Validation(format!(
+                "Invalid or unsafe edge publish_url '{publish_url}'"
+            )));
+        }
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()?;
@@ -212,11 +231,12 @@ impl EdgeSnapshotPublisher {
     pub async fn publish(&self, snapshot: &Value) -> Result<(), IngestError> {
         let body = serde_json::to_vec(snapshot)
             .map_err(|e| IngestError::Validation(e.to_string()))?;
-        let (_, sig_hdr) = sign_edge_payload(&body, &self.secret, None)?;
+        let (ts_str, sig_hdr) = sign_edge_payload(&body, &self.secret, None)?;
         self.http
             .post(&self.publish_url)
             .header("Content-Type", "application/json")
-            .header("X-WinGo-Edge-Signature", sig_hdr)
+            .header("X-WinGo-Signature", sig_hdr)
+            .header("X-WinGo-Timestamp", ts_str)
             .body(body)
             .send()
             .await?

@@ -25,6 +25,14 @@ pub struct ChannelInfo {
     pub max_period: String,
 }
 
+fn parse_duckdb_ts(raw: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
+    let s = raw?.trim();
+    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S"))
+        .ok()
+        .map(|ndt| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc))
+}
+
 pub fn get_tx_seq(conn: &Connection) -> Result<i64, StoreError> {
     if !table_exists(conn, "dataset_meta")? {
         return Ok(0);
@@ -140,7 +148,7 @@ pub fn upsert_canonical_records(
                     incoming_colors: rec.colors.clone(),
                     existing_event_time_utc: ex_evt,
                     incoming_event_time_utc: evt_iso,
-                    existing_import_id: rec.import_id.clone().unwrap_or_else(|| import_id.clone()),
+                    existing_import_id: ex.import_id.clone().unwrap_or_else(|| import_id.clone()),
                     incoming_import_id: rec.import_id.clone().unwrap_or_else(|| import_id.clone()),
                     conflict_type: ctype.to_string(),
                 });
@@ -164,28 +172,31 @@ pub fn upsert_canonical_records(
                     .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.6f").to_string());
                 let imp = rec.import_id.as_deref().unwrap_or(&import_id);
 
-                let existing: Option<ExistingRecordRow> = conn
-                    .query_row(
-                        "SELECT number, big_small, colors, CAST(event_time_utc AS VARCHAR), import_id
-                         FROM records WHERE channel_id = ? AND period = ?",
-                        params![&rec.channel_id, &rec.period],
-                        |r| {
-                            Ok(ExistingRecordRow {
-                                number: r.get(0)?,
-                                big_small: r.get(1)?,
-                                colors: r.get(2)?,
-                                event_time_utc: r.get(3)?,
-                                import_id: r.get(4)?,
-                            })
-                        },
-                    )
-                    .ok();
+                let existing: Option<ExistingRecordRow> = match conn.query_row(
+                    "SELECT number, big_small, colors, CAST(event_time_utc AS VARCHAR), import_id
+                     FROM records WHERE channel_id = ? AND period = ?",
+                    params![&rec.channel_id, &rec.period],
+                    |r| {
+                        Ok(ExistingRecordRow {
+                            number: r.get(0)?,
+                            big_small: r.get(1)?,
+                            colors: r.get(2)?,
+                            event_time_utc: r.get(3)?,
+                            import_id: r.get(4)?,
+                        })
+                    },
+                ) {
+                    Ok(row) => Some(row),
+                    Err(duckdb::Error::QueryReturnedNoRows) => None,
+                    Err(e) => return Err(StoreError::DuckDb(e)),
+                };
 
                 if let Some(ex_row) = existing {
+                    let ex_dt = parse_duckdb_ts(ex_row.event_time_utc.as_deref());
                     let differs = ex_row.number != i32::from(rec.number)
                         || ex_row.big_small.as_deref().unwrap_or("") != rec.big_small
                         || ex_row.colors.as_deref().unwrap_or("") != rec.colors
-                        || ex_row.event_time_utc != evt_str;
+                        || ex_dt != rec.event_time_utc;
                     let ctype = if differs {
                         summary.conflicting_duplicates += 1;
                         "value_conflict"
@@ -370,7 +381,11 @@ pub fn load_records(
             }
         }
 
-        records.sort_by_key(|r| (r.channel_id.clone(), sort_key_for_period(&r.period)));
+        if channel_id.is_some() {
+            records.sort_by_key(|r| (r.channel_id.clone(), sort_key_for_period(&r.period)));
+        } else {
+            records.sort_by_key(|r| (sort_key_for_period(&r.period), r.channel_id.clone()));
+        }
         if let Some(lim) = limit
             && records.len() > lim
         {

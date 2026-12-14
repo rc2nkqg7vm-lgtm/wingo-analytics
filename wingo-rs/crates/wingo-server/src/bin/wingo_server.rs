@@ -30,7 +30,9 @@ async fn main() {
     let addr: SocketAddr = format!("{}:{}", args.host, args.port)
         .parse()
         .expect("valid host:port socket address");
-    let app = build_router(AppState::new(cfg));
+    let state = AppState::new(cfg);
+    let shutdown = std::sync::Arc::clone(&state.shutdown_notify);
+    let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind TCP listener");
@@ -39,8 +41,11 @@ async fn main() {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = shutdown.notified() => {}
+        }
     })
     .await
     .expect("server failed");

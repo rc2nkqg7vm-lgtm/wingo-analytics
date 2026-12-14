@@ -1,7 +1,7 @@
-use crate::middleware::{authorize_request, security_middleware};
+use crate::middleware::{authorize_request, extract_verified_client_key, security_middleware, PeerIp};
 use crate::state::AppState;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     middleware,
     response::{IntoResponse, Response},
@@ -11,6 +11,7 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use wingo_core::types::CanonicalRecord;
@@ -33,11 +34,15 @@ fn err_resp(code: StatusCode, msg: &str) -> (StatusCode, Response) {
 fn check_auth(
     state: &AppState,
     headers: &HeaderMap,
+    peer_ip: Option<Extension<PeerIp>>,
     method: &str,
     path: &str,
     role: &str,
 ) -> Result<wingo_store::auth::AuthUser, (StatusCode, Response)> {
-    authorize_request(state, headers, method, path, role).map_err(|(code, raw)| {
+    let ip = peer_ip
+        .map(|Extension(p)| p.0)
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    authorize_request(state, headers, ip, method, path, role).map_err(|(code, raw)| {
         (code, ([("Content-Type", "application/json")], raw).into_response())
     })
 }
@@ -129,27 +134,65 @@ async fn health_ready(State(state): State<Arc<AppState>>) -> Response {
     (status, Json(body)).into_response()
 }
 
-async fn health_root(State(state): State<Arc<AppState>>) -> Json<Value> {
+async fn health_root(State(state): State<Arc<AppState>>) -> Response {
+    let mut db_ok = true;
+    let mut records_count = 0usize;
+    if state.config.db_path.exists() {
+        match scoped_connection(&state.config.db_path, true, 3.0, |conn| {
+            if !table_exists(conn, "records")? {
+                return Ok(0usize);
+            }
+            let cnt: i64 = conn.query_row("SELECT COUNT(*) FROM records", [], |r| r.get(0))?;
+            Ok(cnt.max(0) as usize)
+        }) {
+            Ok(cnt) => records_count = cnt,
+            Err(_) => db_ok = false,
+        }
+    }
     let sidecar_gpu = state
         .try_sidecar_get("/health")
         .await
         .and_then(|v| v.get("gpu").cloned())
         .unwrap_or_else(|| json!({"cuda_available": false, "device_name": "Rust CPU Engine", "vram_gb": 0.0}));
-    let recs = load_records(&state.config.db_path, None, None).unwrap_or_default();
-    Json(json!({
-        "status": "ready",
-        "database_ok": true,
-        "records_count": recs.len(),
-        "operational_mode": "NORMAL",
-        "gpu": sidecar_gpu,
-        "timestamp_ist": now_ist_string(),
-        "timezone": IST_DISPLAY_LABEL,
-    }))
+    let code = if db_ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    (
+        code,
+        Json(json!({
+            "status": if db_ok { "ready" } else { "degraded" },
+            "database_ok": db_ok,
+            "records_count": records_count,
+            "operational_mode": if db_ok { "NORMAL" } else { "DEGRADED" },
+            "gpu": sidecar_gpu,
+            "timestamp_ist": now_ist_string(),
+            "timezone": IST_DISPLAY_LABEL,
+        })),
+    )
+        .into_response()
 }
 
-async fn prometheus_metrics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if state.config.hardened_mode
-        && let Err((code, resp)) = check_auth(&state, &headers, "GET", "/metrics", "Viewer")
+async fn prometheus_metrics(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> Response {
+    let ip_str = peer
+        .as_ref()
+        .map(|Extension(p)| p.0.to_string())
+        .unwrap_or_else(|| "127.0.0.1".into());
+    let (_, has_proxy_hdr, _) = extract_verified_client_key(
+        &headers,
+        &ip_str,
+        &state.config.tunnel_secret,
+        state.config.trust_cf_headers,
+    );
+    let auth_req = state
+        .params
+        .get("operations", "auth_required")
+        .ok()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if (state.config.hardened_mode || has_proxy_hdr || auth_req)
+        && let Err((code, resp)) = check_auth(&state, &headers, peer, "GET", "/metrics", "Viewer")
     {
         return (code, resp).into_response();
     }
@@ -163,10 +206,11 @@ struct FeedQuery {
 
 async fn get_feed(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Query(q): Query<FeedQuery>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/feed", "Viewer")?;
+    check_auth(&state, &headers, peer, "GET", "/api/v1/feed", "Viewer")?;
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
     let recs = load_records(&state.config.db_path, None, Some(limit)).unwrap_or_default();
     Ok(Json(json!({
@@ -180,8 +224,12 @@ async fn get_feed(
     })))
 }
 
-async fn get_sources(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/sources", "Viewer")?;
+async fn get_sources(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/sources", "Viewer")?;
     let ws = state.ws_client.lock();
     Ok(Json(json!({
         "sources": state.source_manager.status(),
@@ -189,8 +237,12 @@ async fn get_sources(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     })))
 }
 
-async fn get_time(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/time", "Viewer")?;
+async fn get_time(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/time", "Viewer")?;
     Ok(Json(json!({
         "time_calibration": state.time_service.snapshot("yaarwin_primary"),
         "utc_now": Utc::now().to_rfc3339(),
@@ -199,8 +251,12 @@ async fn get_time(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Api
     })))
 }
 
-async fn ingestion_start(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    let actor = check_auth(&state, &headers, "POST", "/api/v1/ingestion/start", "Operator")?;
+async fn ingestion_start(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/ingestion/start", "Operator")?;
     state.fetcher_running.store(true, Ordering::Relaxed);
     state.fetcher_paused.store(false, Ordering::Relaxed);
     let _ = state.rbac.log_audit_event(AuditEvent {
@@ -215,8 +271,12 @@ async fn ingestion_start(State(state): State<Arc<AppState>>, headers: HeaderMap)
     Ok(Json(json!({"started": true, "running": true})))
 }
 
-async fn ingestion_stop(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    let actor = check_auth(&state, &headers, "POST", "/api/v1/ingestion/stop", "Operator")?;
+async fn ingestion_stop(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/ingestion/stop", "Operator")?;
     state.fetcher_running.store(false, Ordering::Relaxed);
     let _ = state.rbac.log_audit_event(AuditEvent {
         actor: &actor.username,
@@ -230,25 +290,41 @@ async fn ingestion_stop(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     Ok(Json(json!({"stopped": true, "running": false})))
 }
 
-async fn ingestion_pause(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/ingestion/pause", "Operator")?;
+async fn ingestion_pause(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/ingestion/pause", "Operator")?;
     state.fetcher_paused.store(true, Ordering::Relaxed);
     Ok(Json(json!({"paused": true})))
 }
 
-async fn ingestion_resume(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/ingestion/resume", "Operator")?;
+async fn ingestion_resume(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/ingestion/resume", "Operator")?;
     state.fetcher_paused.store(false, Ordering::Relaxed);
     Ok(Json(json!({"resumed": true})))
 }
 
-async fn ingestion_reconnect(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/ingestion/reconnect", "Operator")?;
+async fn ingestion_reconnect(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/ingestion/reconnect", "Operator")?;
     Ok(Json(json!({"reconnect_result": {"active_source": state.source_manager.get_active_source()}})))
 }
 
-async fn ingestion_sync_now(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/ingestion/sync-now", "Operator")?;
+async fn ingestion_sync_now(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/ingestion/sync-now", "Operator")?;
     Ok(Json(json!({"sync_result": {"ok": true, "timestamp_ist": now_ist_string()}})))
 }
 
@@ -261,10 +337,11 @@ struct RecordsQuery {
 
 async fn api_records(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Query(q): Query<RecordsQuery>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/records", "Viewer")?;
+    check_auth(&state, &headers, peer, "GET", "/api/v1/records", "Viewer")?;
     let limit = q.limit.unwrap_or(200).clamp(1, 5000);
     let recs = load_records(&state.config.db_path, q.channel_id.as_deref(), Some(limit)).unwrap_or_default();
     Ok(Json(json!({
@@ -284,10 +361,11 @@ struct StatQuery {
 
 async fn api_statistical(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Query(q): Query<StatQuery>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/analysis/statistical", "Viewer")?;
+    check_auth(&state, &headers, peer, "GET", "/api/v1/analysis/statistical", "Viewer")?;
     let recs: Vec<CanonicalRecord> =
         load_records(&state.config.db_path, q.channel_id.as_deref(), None).unwrap_or_default();
     if recs.len() < 10 {
@@ -318,8 +396,12 @@ async fn api_statistical(
     })))
 }
 
-async fn api_model_families(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/models/families", "Viewer")?;
+async fn api_model_families(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/models/families", "Viewer")?;
     if let Some(sidecar) = state.try_sidecar_get("/models/families").await {
         return Ok(Json(sidecar));
     }
@@ -341,10 +423,11 @@ struct ModelsQuery {
 
 async fn api_list_models(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Query(q): Query<ModelsQuery>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/models", "Viewer")?;
+    check_auth(&state, &headers, peer, "GET", "/api/v1/models", "Viewer")?;
     let reg = wingo_store::mlops::ModelRegistry::new(state.config.db_path.clone());
     let rows = reg.list_models(q.family.as_deref()).unwrap_or_default();
     Ok(Json(json!({"count": rows.len(), "models": rows})))
@@ -352,10 +435,11 @@ async fn api_list_models(
 
 async fn api_benchmark(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResp {
-    let actor = check_auth(&state, &headers, "POST", "/api/v1/models/benchmark", "Operator")?;
+    let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/models/benchmark", "Operator")?;
     if let Some(sidecar) = state.try_sidecar_post("/models/benchmark", &body).await {
         return Ok(Json(sidecar));
     }
@@ -373,8 +457,12 @@ async fn api_benchmark(
     Ok(Json(json!({"status": "completed", "engine": "rust_markov_audit", "scorecard": sc})))
 }
 
-async fn api_gpu_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/gpu/status", "Viewer")?;
+async fn api_gpu_status(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/gpu/status", "Viewer")?;
     if let Some(sidecar) = state.try_sidecar_get("/gpu/status").await {
         return Ok(Json(sidecar));
     }
@@ -384,19 +472,25 @@ async fn api_gpu_status(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     })))
 }
 
-async fn api_training_jobs(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/training/jobs", "Viewer")?;
+async fn api_training_jobs(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/training/jobs", "Viewer")?;
     Ok(Json(json!({"jobs": []})))
 }
 
 async fn api_training_job_action(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Path((job_id, action)): Path<(String, String)>,
 ) -> ApiResp {
     check_auth(
         &state,
         &headers,
+        peer,
         "POST",
         "/api/v1/training/jobs/{job_id}/{action}",
         "Operator",
@@ -407,18 +501,30 @@ async fn api_training_job_action(
     Ok(Json(json!({"job_id": job_id, "action": action, "applied": false})))
 }
 
-async fn api_evaluation_ledger(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/evaluation/ledger", "Viewer")?;
+async fn api_evaluation_ledger(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/evaluation/ledger", "Viewer")?;
     Ok(Json(json!({"count": 0, "entries": []})))
 }
 
-async fn api_experiments(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/experiments", "Viewer")?;
+async fn api_experiments(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/experiments", "Viewer")?;
     Ok(Json(json!({"count": 0, "experiments": []})))
 }
 
-async fn api_watchdog(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/watchdog", "Viewer")?;
+async fn api_watchdog(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/watchdog", "Viewer")?;
     let comps = state.watchdog_components.read().clone();
     Ok(Json(json!({
         "operational_mode": "NORMAL",
@@ -427,19 +533,25 @@ async fn api_watchdog(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     })))
 }
 
-async fn api_notifications(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/notifications", "Viewer")?;
+async fn api_notifications(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/notifications", "Viewer")?;
     Ok(Json(json!({"count": 0, "alerts": []})))
 }
 
 async fn api_ack_notification(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Path(alert_id): Path<String>,
 ) -> ApiResp {
     check_auth(
         &state,
         &headers,
+        peer,
         "POST",
         "/api/v1/notifications/{alert_id}/ack",
         "Operator",
@@ -447,8 +559,12 @@ async fn api_ack_notification(
     Ok(Json(json!({"alert_id": alert_id, "acknowledged": false})))
 }
 
-async fn api_get_parameters(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/parameters", "Viewer")?;
+async fn api_get_parameters(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/parameters", "Viewer")?;
     Ok(Json(json!({"values": state.params.get_all()})))
 }
 
@@ -462,10 +578,11 @@ struct ParamUpdatePayload {
 
 async fn api_set_parameter(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Json(payload): Json<ParamUpdatePayload>,
 ) -> ApiResp {
-    let actor = check_auth(&state, &headers, "POST", "/api/v1/parameters", "Admin")?;
+    let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/parameters", "Admin")?;
     let change = state
         .params
         .set_parameter(
@@ -488,8 +605,12 @@ async fn api_set_parameter(
     Ok(Json(serde_json::to_value(change).unwrap_or(Value::Null)))
 }
 
-async fn api_list_backups(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/backups", "Viewer")?;
+async fn api_list_backups(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/backups", "Viewer")?;
     let rows = state.backups.list_backups(50);
     Ok(Json(json!({"count": rows.len(), "backups": rows})))
 }
@@ -501,10 +622,11 @@ struct BackupPayload {
 
 async fn api_create_backup(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     body: Option<Json<BackupPayload>>,
 ) -> ApiResp {
-    let actor = check_auth(&state, &headers, "POST", "/api/v1/backups/create", "Operator")?;
+    let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/backups/create", "Operator")?;
     if !state.config.db_path.exists() {
         let _ = scoped_connection(&state.config.db_path, false, 5.0, initialize_schema);
     }
@@ -531,10 +653,11 @@ async fn api_create_backup(
 
 async fn api_verify_backup(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Path(backup_id): Path<String>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/backups/{backup_id}/verify", "Operator")?;
+    check_auth(&state, &headers, peer, "POST", "/api/v1/backups/{backup_id}/verify", "Operator")?;
     let res = state
         .backups
         .verify_restore_integrity(&backup_id)
@@ -542,8 +665,12 @@ async fn api_verify_backup(
     Ok(Json(serde_json::to_value(res).unwrap_or(Value::Null)))
 }
 
-async fn api_forecast_live(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/forecast/live", "Viewer")?;
+async fn api_forecast_live(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/forecast/live", "Viewer")?;
     if let Some(sidecar) = state.try_sidecar_get("/forecast/live").await
         && sidecar.get("next_1").is_some()
     {
@@ -552,16 +679,24 @@ async fn api_forecast_live(State(state): State<Arc<AppState>>, headers: HeaderMa
     Ok(Json(state.compute_rust_fallback_forecast()))
 }
 
-async fn api_live_training_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/training/live/status", "Viewer")?;
+async fn api_live_training_status(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/training/live/status", "Viewer")?;
     Ok(Json(json!({
         "trainer": {"running": state.trainer_running.load(Ordering::Relaxed)},
         "timezone": IST_DISPLAY_LABEL,
     })))
 }
 
-async fn api_live_training_start(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    let actor = check_auth(&state, &headers, "POST", "/api/v1/training/live/start", "Operator")?;
+async fn api_live_training_start(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/training/live/start", "Operator")?;
     state.trainer_running.store(true, Ordering::Relaxed);
     let _ = state.rbac.log_audit_event(AuditEvent {
         actor: &actor.username,
@@ -575,28 +710,36 @@ async fn api_live_training_start(State(state): State<Arc<AppState>>, headers: He
     Ok(Json(json!({"started": true, "timezone": IST_DISPLAY_LABEL})))
 }
 
-async fn api_live_training_stop(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/training/live/stop", "Operator")?;
+async fn api_live_training_stop(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/training/live/stop", "Operator")?;
     state.trainer_running.store(false, Ordering::Relaxed);
     Ok(Json(json!({"stopped": true, "timezone": IST_DISPLAY_LABEL})))
 }
 
 async fn api_live_training_trigger(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/training/live/trigger", "Operator")?;
-    if let Some(payload) = body
-        && let Some(sidecar) = state.try_sidecar_post("/forecast/trigger", &payload.0).await
-    {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/training/live/trigger", "Operator")?;
+    let payload = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    if let Some(sidecar) = state.try_sidecar_post("/forecast/trigger", &payload).await {
         return Ok(Json(sidecar));
     }
     Ok(Json(state.compute_rust_fallback_forecast()))
 }
 
-async fn api_system_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/system/status", "Viewer")?;
+async fn api_system_status(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/system/status", "Viewer")?;
     Ok(Json(json!({
         "api": "running",
         "fetcher_running": state.fetcher_running.load(Ordering::Relaxed),
@@ -604,23 +747,35 @@ async fn api_system_status(State(state): State<Arc<AppState>>, headers: HeaderMa
     })))
 }
 
-async fn api_system_stop_all(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/system/stop-all", "Operator")?;
+async fn api_system_stop_all(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/system/stop-all", "Operator")?;
     state.fetcher_running.store(false, Ordering::Relaxed);
     state.trainer_running.store(false, Ordering::Relaxed);
     Ok(Json(json!({"stopped": true})))
 }
 
-async fn api_telegram_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/telegram/status", "Viewer")?;
+fn telegram_status_json(state: &AppState) -> Value {
     let cfg = state.telegram_config.read().clone();
-    Ok(Json(json!({
+    json!({
         "enabled": cfg.telegram_live_enabled,
         "mode": cfg.telegram_mode,
         "channel_title": cfg.channel_title,
         "bot_handle": "@MyWinGoSniperBot",
         "timezone": IST_DISPLAY_LABEL,
-    })))
+    })
+}
+
+async fn api_telegram_status(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "GET", "/api/v1/telegram/status", "Viewer")?;
+    Ok(Json(telegram_status_json(&state)))
 }
 
 #[derive(Deserialize)]
@@ -630,15 +785,16 @@ struct TgTogglePayload {
 
 async fn api_telegram_toggle(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Json(p): Json<TgTogglePayload>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/telegram/toggle", "Operator")?;
+    check_auth(&state, &headers, peer, "POST", "/api/v1/telegram/toggle", "Operator")?;
     {
         let mut cfg = state.telegram_config.write();
         cfg.telegram_live_enabled = p.enabled;
     }
-    api_telegram_status(State(state), headers).await
+    Ok(Json(telegram_status_json(&state)))
 }
 
 #[derive(Deserialize)]
@@ -648,10 +804,11 @@ struct TgModePayload {
 
 async fn api_telegram_mode(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Json(p): Json<TgModePayload>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/telegram/mode", "Operator")?;
+    check_auth(&state, &headers, peer, "POST", "/api/v1/telegram/mode", "Operator")?;
     if !matches!(p.mode.as_str(), "continuous" | "sniper_only") {
         return Err(err_resp(StatusCode::BAD_REQUEST, "mode must be continuous or sniper_only"));
     }
@@ -659,11 +816,15 @@ async fn api_telegram_mode(
         let mut cfg = state.telegram_config.write();
         cfg.telegram_mode = p.mode;
     }
-    api_telegram_status(State(state), headers).await
+    Ok(Json(telegram_status_json(&state)))
 }
 
-async fn api_telegram_test(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    check_auth(&state, &headers, "POST", "/api/v1/telegram/test", "Operator")?;
+async fn api_telegram_test(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    check_auth(&state, &headers, peer, "POST", "/api/v1/telegram/test", "Operator")?;
     Ok(Json(json!({"ok": true, "message": "Test check acknowledged"})))
 }
 
@@ -674,10 +835,11 @@ struct ProjectionQuery {
 
 async fn api_public_projection(
     State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
     Query(q): Query<ProjectionQuery>,
 ) -> ApiResp {
-    check_auth(&state, &headers, "GET", "/api/v1/public/projection", "Viewer")?;
+    check_auth(&state, &headers, peer, "GET", "/api/v1/public/projection", "Viewer")?;
     let limit = q.limit.unwrap_or(30).clamp(1, 50);
     let recs = load_records(&state.config.db_path, None, Some(limit)).unwrap_or_default();
     let forecast = state
@@ -701,8 +863,12 @@ async fn api_public_projection(
     )))
 }
 
-async fn api_system_kill(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResp {
-    let actor = check_auth(&state, &headers, "POST", "/api/v1/system/kill", "Admin")?;
+async fn api_system_kill(
+    State(state): State<Arc<AppState>>,
+    peer: Option<Extension<PeerIp>>,
+    headers: HeaderMap,
+) -> ApiResp {
+    let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/system/kill", "Admin")?;
     let _ = state.rbac.log_audit_event(AuditEvent {
         actor: &actor.username,
         role: &actor.role,
@@ -714,5 +880,6 @@ async fn api_system_kill(State(state): State<Arc<AppState>>, headers: HeaderMap)
     });
     state.fetcher_running.store(false, Ordering::Relaxed);
     state.trainer_running.store(false, Ordering::Relaxed);
+    state.shutdown_notify.notify_waiters();
     Ok(Json(json!({"killed": false, "shutdown_signaled": true})))
 }

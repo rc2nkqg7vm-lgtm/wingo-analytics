@@ -228,10 +228,25 @@ fn normalize_rows(
         }
         seen.insert(key, sig);
 
+        let raw_ts = first_non_empty(row, "timestamp");
+        let parsed_evt = if raw_ts.is_empty() {
+            None
+        } else {
+            chrono::DateTime::parse_from_rfc3339(&raw_ts)
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .ok()
+                .or_else(|| {
+                    chrono::NaiveDateTime::parse_from_str(&raw_ts, "%Y-%m-%d %H:%M:%S%.f")
+                        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&raw_ts, "%Y-%m-%d %H:%M:%S"))
+                        .ok()
+                        .map(|ndt| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc))
+                })
+        };
+
         records.push(CanonicalRecord {
             channel_id: channel,
             period,
-            event_time_utc: None,
+            event_time_utc: parsed_evt,
             number: num,
             big_small,
             colors,
@@ -280,6 +295,25 @@ pub fn ingest_xlsx_bytes(bytes: &[u8], default_channel_id: &str) -> Result<Inges
             bytes.len(),
             MAX_UPLOAD_BYTES
         )));
+    }
+    // Check declared uncompressed ZIP sizes (central directory headers PK\x01\x02) for zip-bomb defense (150 MB cap)
+    if bytes.starts_with(b"PK") {
+        let mut total_uncompressed: u64 = 0;
+        let mut i = 0usize;
+        while i + 46 <= bytes.len() {
+            if &bytes[i..i + 4] == b"PK\x01\x02" {
+                let uncomp = u32::from_le_bytes([bytes[i + 24], bytes[i + 25], bytes[i + 26], bytes[i + 27]]) as u64;
+                total_uncompressed = total_uncompressed.saturating_add(uncomp);
+                if total_uncompressed > 150 * 1024 * 1024 {
+                    return Err(CoreError::LimitExceeded(
+                        "XLSX uncompressed size exceeds 150 MB safety cap".into(),
+                    ));
+                }
+                i += 46;
+            } else {
+                i += 1;
+            }
+        }
     }
     let cursor = Cursor::new(bytes);
     let mut wb =

@@ -170,6 +170,7 @@ pub struct AppState {
     pub telegram_config: RwLock<AlertConfig>,
     pub latest_forecast: RwLock<Option<Value>>,
     pub watchdog_components: RwLock<HashMap<String, Value>>,
+    pub shutdown_notify: Arc<tokio::sync::Notify>,
 }
 
 impl AppState {
@@ -207,6 +208,7 @@ impl AppState {
             telegram_config: RwLock::new(AlertConfig::default()),
             latest_forecast: RwLock::new(None),
             watchdog_components: RwLock::new(comps),
+            shutdown_notify: Arc::new(tokio::sync::Notify::new()),
             config,
         })
     }
@@ -307,6 +309,7 @@ impl AppState {
             "last_settled_period": last_period,
             "next_1": {
                 "period": next_period,
+                "expected_draw_time_ist": wingo_ingest::clock::format_ist_timestamp(chrono::Utc::now() + chrono::Duration::seconds(30)),
                 "predicted_digit": h1.predicted_digit,
                 "predicted_size": h1.predicted_size,
                 "predicted_size_prob": (p_size * 10000.0).round() / 10000.0,

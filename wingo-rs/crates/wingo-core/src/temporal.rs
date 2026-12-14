@@ -159,7 +159,7 @@ pub fn annotate_contiguity(records: &[CanonicalRecord]) -> ContiguityResult {
         } else if let Some(yw_dist) = yaarwin_period_distance(&prev.period, &curr.period) {
             if yw_dist == 1 {
                 contiguous = true;
-            } else if yw_dist > 1 {
+            } else if yw_dist > 1 && yw_dist <= 10_000 {
                 missing_periods_count += (yw_dist - 1) as usize;
                 sequence_gaps_count += 1;
             } else {
@@ -175,7 +175,7 @@ pub fn annotate_contiguity(records: &[CanonicalRecord]) -> ContiguityResult {
                 let diff = cn - pn;
                 if diff == 1 {
                     contiguous = true;
-                } else if diff > 1 {
+                } else if diff > 1 && diff <= 10_000 {
                     missing_periods_count += (diff - 1) as usize;
                     sequence_gaps_count += 1;
                 } else {

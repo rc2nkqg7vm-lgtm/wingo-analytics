@@ -343,7 +343,12 @@ fn migrate_legacy_tables(conn: &Connection) -> Result<(), StoreError> {
                  DROP TABLE records;
                  ALTER TABLE _records_v2_migrating RENAME TO records;"
             );
-            conn.execute_batch(&sql)?;
+            conn.execute_batch("BEGIN TRANSACTION;")?;
+            if let Err(err) = conn.execute_batch(&sql) {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(err.into());
+            }
+            conn.execute_batch("COMMIT;")?;
         }
     }
 

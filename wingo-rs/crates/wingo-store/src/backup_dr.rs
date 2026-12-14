@@ -1,4 +1,4 @@
-use crate::connection::{checkpoint_db, ipc_lock, scoped_connection, StoreError};
+use crate::connection::{ipc_lock, scoped_connection, StoreError};
 use crate::schema::{initialize_schema, table_exists};
 use chrono::Utc;
 use duckdb::{params, Connection};
@@ -112,7 +112,6 @@ impl BackupDRManager {
             )));
         }
         fs::create_dir_all(&self.backup_root)?;
-        checkpoint_db(&self.db_path)?;
 
         let ts = Utc::now().format("%Y%m%d_%H%M%S");
         let backup_id = format!("bkp_{ts}_{}", &Uuid::new_v4().simple().to_string()[..6]);
@@ -125,16 +124,18 @@ impl BackupDRManager {
             .ok_or_else(|| StoreError::Validation("Invalid db_path filename".into()))?;
         let dest_db = snap_dir.join(db_name);
 
-        let records_count = scoped_connection(&self.db_path, true, 8.0, |conn| {
-            if !table_exists(conn, "records")? {
-                return Ok(0usize);
-            }
-            let cnt: i64 = conn.query_row("SELECT COUNT(*) FROM records", [], |r| r.get(0))?;
-            Ok(cnt.max(0) as usize)
-        })
-        .unwrap_or(0);
-
-        fs::copy(&self.db_path, &dest_db)?;
+        let records_count = ipc_lock(&self.db_path, 8.0, || {
+            let cnt = scoped_connection(&self.db_path, false, 8.0, |conn| {
+                conn.execute_batch("CHECKPOINT;")?;
+                if !table_exists(conn, "records")? {
+                    return Ok(0usize);
+                }
+                let cnt: i64 = conn.query_row("SELECT COUNT(*) FROM records", [], |r| r.get(0))?;
+                Ok(cnt.max(0) as usize)
+            })?;
+            fs::copy(&self.db_path, &dest_db)?;
+            Ok(cnt)
+        })?;
         let db_size = fs::metadata(&dest_db)?.len();
         let files_meta = vec![BackupFileEntry {
             relpath: db_name.to_string_lossy().to_string(),
@@ -326,8 +327,18 @@ impl BackupDRManager {
             .ok_or_else(|| StoreError::Integrity("Manifest missing db filename".into()))?;
         let snap_db = snap_dir.join(db_filename);
 
+        struct TempFileGuard(PathBuf);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if self.0.exists() {
+                    let _ = fs::remove_file(&self.0);
+                }
+            }
+        }
+
         let tmp_target = self.db_path.with_extension("duckdb.restoring");
         fs::copy(&snap_db, &tmp_target)?;
+        let _tmp_guard = TempFileGuard(tmp_target.clone());
 
         if self.db_path.exists()
             && self
