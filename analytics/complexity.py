@@ -14,6 +14,7 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 import pandas as pd
 
+from core.rust_accel import HAS_WINGO_RUST, wingo_rs
 from core.temporal import split_contiguous_blocks
 
 
@@ -21,9 +22,6 @@ def _validate_df(df: pd.DataFrame, min_rows: int = 30) -> bool:
     if df is None or df.empty or len(df) < min_rows:
         return False
     return "number" in df.columns
-
-
-from core.rust_accel import HAS_WINGO_RUST, wingo_rs
 
 
 def _lz76_count(s: str) -> tuple[int, list[int]]:

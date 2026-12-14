@@ -9,6 +9,8 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
+from core.rust_accel import HAS_WINGO_RUST, wingo_rs
+
 _PREFIXED_COUNTER_RE = re.compile(r"^(.*-)(\d+)$")
 _YAARWIN_PERIOD_RE = re.compile(r"^(\d{8})(1000[1235])(\d{4})$")
 
@@ -46,9 +48,6 @@ def parse_yaarwin_period(period: object) -> Optional[tuple[dt.date, str, int, in
     if not (1 <= seq <= daily_max):
         return None
     return draw_date, series_code, seq, daily_max
-
-
-from core.rust_accel import HAS_WINGO_RUST, wingo_rs
 
 
 def advance_yaarwin_period(period: object, steps: int = 1) -> Optional[str]:
