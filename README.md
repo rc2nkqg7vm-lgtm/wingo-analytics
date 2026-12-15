@@ -223,7 +223,7 @@ wingo_analytics/
 ├── Dockerfile                  # Container image definition
 ├── docker-compose.yml          # API + Poller + Dashboard compose stack (`entrypoint: []`)
 ├── docker-compose.prod.yml     # GPU resource & healthcheck compose overlay
-├── core/                       # Canonical ingest, rollover ordering, validation, masking, logging
+├── core/                       # Canonical ingest, rollover ordering, validation, masking, logging (with Rust fallbacks)
 ├── database/                   # DuckDB connection pool, IPC locking, schema migration, Parquet repo
 ├── ingestion/                  # Failover source manager, SQLite WAL queue, WebSocket client
 ├── time_service/               # Synchronized UTC/IST clock, drift estimation & window filtering
@@ -233,13 +233,14 @@ wingo_analytics/
 ├── compute/                    # Priority GPU job scheduler, CUDA Graphs, shared-memory ring buffer
 ├── evaluation/                 # Holdout splits, sliding stability & diagnostic compiler
 ├── exports/                    # CSV, JSON, LaTeX & Markdown/HTML report generators
-├── services/                   # Data fetcher, live trainer, paper trader, system monitor, Telegram, edge sync
+├── services/                   # Data fetcher, live trainer, paper trader, system monitor, CUDA/GBDT sidecar (`ml_sidecar.py`), Telegram, edge sync
 ├── operations/                 # Process supervisor, watchdog, RBAC auth, parameters store, DR backups
 ├── api/                        # FastAPI server exposing health, Prometheus metrics & 44 app routes
 ├── dashboard/                  # Modular Streamlit UI views + WebAudio custom components
+├── wingo-rs/                   # 6-crate Rust workspace (`wingo-core`, `wingo-math`, `wingo-store`, `wingo-ingest`, `wingo-server`, `wingo-py` PyO3 bridge)
 ├── cloudflare/wingo-web/       # Cloudflare Workers gateway, KV public summary & React SPA
 ├── scripts/                    # System health diagnostic (`health_check.py`), TLS cert generator & edge smoke test
-└── tests/                      # 59 Python pytest modules (`tests/conftest.py` isolates DB/state per test)
+└── tests/                      # 60 Python pytest modules (`tests/conftest.py` isolates DB/state per test)
 ```
 
 ---
@@ -248,6 +249,7 @@ wingo_analytics/
 
 ### Prerequisites
 - **Python 3.12+**
+- Optional **Rust stable toolchain + DuckDB v2.0.1 C-API** for building `wingo-rs/` (`wingo-server`, `wingo-supervisor`, `wingo-health`, and PyO3 `wingo_rs`).
 - Optional **NVIDIA CUDA GPU** (falls back to CPU cleanly when CUDA is unavailable).
 - Optional **Node.js 22+** for the Cloudflare Worker gateway in `cloudflare/wingo-web/`.
 
@@ -313,11 +315,13 @@ Streamlit UI workspaces (`http://127.0.0.1:8501`):
 ```bash
 ruff check .
 pytest tests --tb=short -q
+cd wingo-rs && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-Latest verified checks in `refactor/engineering-audit`:
+Latest verified checks on `main`:
 - **`ruff check .`**: `All checks passed!` (`0` errors).
-- **`pytest tests --tb=short -q`**: `305 passed` across `59` test modules (`0` failed, `0` skipped).
+- **`pytest tests --tb=short -q`**: `309 passed` (`0` failed, `0` skipped, `0` warnings; includes `tests/test_rust_parity.py` PyO3 parity & Hypothesis tests).
+- **`wingo-rs` (`cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`)**: `0` warnings, `24 passed; 0 failed` (`wingo-core`: 4, `wingo-math`: 8, `wingo-store`: 3, `wingo-ingest`: 5, `wingo-server`: 4).
 - **`cloudflare/wingo-web` (`npm run typecheck && npm run test && npm run build`)**: `0` TypeScript errors across `16` files, `12 passed` Vitest specs, and SHA-384 SRI verified bundle build.
 
 ---
