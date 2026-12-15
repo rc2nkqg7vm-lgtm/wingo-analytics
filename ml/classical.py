@@ -154,7 +154,7 @@ def build_classical_model(
     if fid == "logistic_regression":
         clf = Pipeline([
             ("scaler", StandardScaler()),
-            ("clf", LogisticRegression(C=float(hp.get("C", 1.0)), max_iter=300, random_state=random_state, n_jobs=cpu_workers)),
+            ("clf", LogisticRegression(C=float(hp.get("C", 1.0)), max_iter=300, random_state=random_state)),
         ])
         return ClassicalEstimatorWrapper(family_id=fid, display_name="Logistic Regression", estimator_builder=_sk(clf))
 
