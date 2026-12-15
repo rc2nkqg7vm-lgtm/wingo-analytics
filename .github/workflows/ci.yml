@@ -22,10 +22,17 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Set up Rust stable toolchain (for wingo_rs PyO3 bridge)
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          pip install -r requirements-dev.txt maturin
+
+      - name: Build wingo_rs PyO3 extension
+        run: |
+          maturin develop --release --manifest-path wingo-rs/crates/wingo-py/Cargo.toml
 
       - name: Static lint check (ruff)
         run: |
@@ -39,6 +46,7 @@ jobs:
           NUMEXPR_NUM_THREADS: "1"
           KMP_DUPLICATE_LIB_OK: "TRUE"
           PYTHONFAULTHANDLER: "1"
+          WINGO_REQUIRE_RUST_TESTS: "1"
         run: |
           pytest tests -v --tb=short
 
@@ -69,8 +77,8 @@ jobs:
       - name: Install prebuilt DuckDB v2.0.1 C-API
         run: |
           mkdir -p /tmp/duckdb
-          curl -sSfL https://github.com/duckdb/duckdb/releases/download/v2.0.1/libduckdb-linux-amd64.zip -o /tmp/libduckdb.zip
-          unzip -q /tmp/libduckdb.zip -d /tmp/duckdb
+          curl -sSfL https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-shared-libs-linux-amd64.tar.gz -o /tmp/libduckdb.tar.gz
+          tar -xzf /tmp/libduckdb.tar.gz -C /tmp/duckdb
           echo "DUCKDB_LIB_DIR=/tmp/duckdb" >> "$GITHUB_ENV"
           echo "DUCKDB_INCLUDE_DIR=/tmp/duckdb" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/tmp/duckdb:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"

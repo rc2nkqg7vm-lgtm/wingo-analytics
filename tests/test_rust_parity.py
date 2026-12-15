@@ -19,7 +19,12 @@ from ml.markov_model import MultiParamMarkovModel
 
 
 def _require_rust():
-    import wingo_rs  # noqa: F401
+    try:
+        import wingo_rs  # noqa: F401
+    except ImportError:
+        if os.environ.get("WINGO_REQUIRE_RUST_TESTS", "").strip() == "1":
+            raise
+        pytest.skip("wingo_rs PyO3 extension not built in this Python-only environment")
     from core.rust_accel import HAS_WINGO_RUST
 
     assert HAS_WINGO_RUST is True
