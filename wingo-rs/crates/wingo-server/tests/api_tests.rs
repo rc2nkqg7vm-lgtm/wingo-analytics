@@ -331,3 +331,113 @@ async fn non_loopback_peer_and_proxied_metrics_require_auth() {
     let hb = json_body(r_health).await;
     assert_eq!(hb["database_ok"], json!(true));
 }
+
+#[tokio::test]
+async fn ledger_experiments_and_notifications_read_real_duckdb_rows() {
+    let dir = TempDir::new().unwrap();
+    let (db_path, viewer_tok, op_tok, _) = seed_db(&dir);
+    wingo_store::connection::scoped_connection(&db_path, false, 5.0, |conn| {
+        wingo_store::schema::initialize_schema(conn)?;
+        conn.execute(
+            "INSERT INTO evaluation_ledger (eval_id, model_family, accuracy, brier_score, passed_gate)
+             VALUES ('ev_api_1', 'markov', 0.58, 0.22, TRUE)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO experiments (experiment_id, study_name, model_family, search_method, trial_number, objective_name, objective_value)
+             VALUES ('exp_api_1', 'hpo_1', 'markov', 'grid', 2, 'brier', 0.22)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO alert_history (alert_id, severity, category, title, message, dedup_key)
+             VALUES ('alt_api_1', 'warning', 'breaker', 'Trip', 'Loss streak >= 4', 'brk:trip')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let app = build_router(AppState::new(ServerConfig {
+        db_path,
+        tunnel_secret: String::new(),
+        trust_cf_headers: false,
+        hardened_mode: true,
+        rate_limit_per_min: 100,
+        ml_sidecar_url: None,
+    }));
+
+    let r_eval = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/evaluation/ledger?family=markov")
+                .header("X-API-Key", &viewer_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_eval.status(), StatusCode::OK);
+    let eval_b = json_body(r_eval).await;
+    assert_eq!(eval_b["count"], json!(1));
+    assert_eq!(eval_b["entries"][0]["eval_id"], json!("ev_api_1"));
+
+    let r_exp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/experiments?study_name=hpo_1")
+                .header("X-API-Key", &viewer_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_exp.status(), StatusCode::OK);
+    let exp_b = json_body(r_exp).await;
+    assert_eq!(exp_b["count"], json!(1));
+    assert_eq!(exp_b["experiments"][0]["experiment_id"], json!("exp_api_1"));
+
+    let r_alerts = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/notifications?unacknowledged_only=true")
+                .header("X-API-Key", &viewer_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_alerts.status(), StatusCode::OK);
+    let al_b = json_body(r_alerts).await;
+    assert_eq!(al_b["count"], json!(1));
+    assert_eq!(al_b["alerts"][0]["alert_id"], json!("alt_api_1"));
+
+    let r_ack = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/notifications/alt_api_1/ack")
+                .header("X-API-Key", &op_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_ack.status(), StatusCode::OK);
+    assert_eq!(json_body(r_ack).await["acknowledged"], json!(true));
+
+    let r_alerts_after = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/notifications?unacknowledged_only=true")
+                .header("X-API-Key", &viewer_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(json_body(r_alerts_after).await["count"], json!(0));
+}

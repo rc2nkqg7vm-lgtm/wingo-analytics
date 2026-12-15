@@ -89,6 +89,12 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
+            if self.path == "/training/jobs":
+                from compute.gpu_manager import get_gpu_compute_manager
+
+                mgr = get_gpu_compute_manager()
+                self._send_json(200, {"jobs": mgr.list_jobs(limit=50)})
+                return
             if self.path == "/models/families":
                 from ml.registry_models import FAST_CORE_FAMILIES, MODEL_CATALOG, list_model_families
 
@@ -168,6 +174,27 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(200, snap)
                 return
+            if self.path.startswith("/training/jobs/"):
+                parts = [p for p in self.path.split("/") if p]
+                if len(parts) == 4 and parts[0] == "training" and parts[1] == "jobs":
+                    from compute.gpu_manager import get_gpu_compute_manager
+
+                    job_id, action = parts[2], parts[3].lower().strip()
+                    mgr = get_gpu_compute_manager()
+                    if action == "pause":
+                        ok = mgr.pause_job(job_id)
+                    elif action == "resume":
+                        ok = mgr.resume_job(job_id)
+                    elif action == "cancel":
+                        ok = mgr.cancel_job(job_id)
+                    else:
+                        self._send_json(400, {"detail": f"Unsupported job action '{action}'"})
+                        return
+                    if not ok:
+                        self._send_json(404, {"detail": f"Job '{job_id}' not found or not mutable."})
+                        return
+                    self._send_json(200, {"job_id": job_id, "action": action, "applied": True, "job": mgr.get_job(job_id)})
+                    return
             self._send_json(404, {"detail": "not_found"})
         except Exception as exc:
             logger.exception("Sidecar POST failed cleanly")

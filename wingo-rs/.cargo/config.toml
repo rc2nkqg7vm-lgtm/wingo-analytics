@@ -1,0 +1,4 @@
+# Windows GNU builds resolve prebuilt DuckDB v2.0.1 C-API libraries automatically
+# without requiring manual environment exports on every shell invocation.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-L", "native=C:/Users/Public/duckdb-shared"]

@@ -21,6 +21,7 @@ use wingo_math::randomness::{binomial_balance, chi_square_uniformity};
 use wingo_math::scorecard::audit_records;
 use wingo_store::auth::AuditEvent;
 use wingo_store::connection::scoped_connection;
+use wingo_store::mlops::{acknowledge_alert, list_alerts, list_evaluations, list_experiments};
 use wingo_store::repository::load_records;
 use wingo_store::schema::{initialize_schema, table_exists};
 
@@ -230,10 +231,10 @@ async fn get_sources(
     headers: HeaderMap,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/sources", "Viewer")?;
-    let ws = state.ws_client.lock();
+    let ws_snap = state.ws_client.lock().status_snapshot();
     Ok(Json(json!({
         "sources": state.source_manager.status(),
-        "websocket": {"url": ws.ws_url, "state": ws.state},
+        "websocket": ws_snap,
     })))
 }
 
@@ -472,12 +473,34 @@ async fn api_gpu_status(
     })))
 }
 
+#[derive(Deserialize)]
+struct LedgerQuery {
+    family: Option<String>,
+    channel_id: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct ExperimentsQuery {
+    study_name: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct NotificationsQuery {
+    unacknowledged_only: Option<bool>,
+    limit: Option<usize>,
+}
+
 async fn api_training_jobs(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/training/jobs", "Viewer")?;
+    if let Some(sidecar) = state.try_sidecar_get("/training/jobs").await {
+        return Ok(Json(sidecar));
+    }
     Ok(Json(json!({"jobs": []})))
 }
 
@@ -487,7 +510,7 @@ async fn api_training_job_action(
     headers: HeaderMap,
     Path((job_id, action)): Path<(String, String)>,
 ) -> ApiResp {
-    check_auth(
+    let user = check_auth(
         &state,
         &headers,
         peer,
@@ -495,28 +518,67 @@ async fn api_training_job_action(
         "/api/v1/training/jobs/{job_id}/{action}",
         "Operator",
     )?;
-    if !matches!(action.as_str(), "pause" | "resume" | "cancel") {
+    let act = action.to_ascii_lowercase();
+    if !matches!(act.as_str(), "pause" | "resume" | "cancel") {
         return Err(err_resp(StatusCode::BAD_REQUEST, "Unsupported job action"));
     }
-    Ok(Json(json!({"job_id": job_id, "action": action, "applied": false})))
+    if job_id.is_empty()
+        || !job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "Invalid job_id format"));
+    }
+    if let Some(sidecar) = state
+        .try_sidecar_post(&format!("/training/jobs/{job_id}/{act}"), &json!({}))
+        .await
+    {
+        let act_name = format!("job_{act}");
+        let _ = state.rbac.log_audit_event(AuditEvent {
+            actor: &user.username,
+            role: &user.role,
+            action: &act_name,
+            resource: &job_id,
+            correlation_id: None,
+            status: "ok",
+            details: None,
+        });
+        return Ok(Json(sidecar));
+    }
+    Ok(Json(json!({"job_id": job_id, "action": act, "applied": false})))
 }
 
 async fn api_evaluation_ledger(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
+    Query(q): Query<LedgerQuery>,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/evaluation/ledger", "Viewer")?;
-    Ok(Json(json!({"count": 0, "entries": []})))
+    let rows = list_evaluations(
+        &state.config.db_path,
+        q.family.as_deref(),
+        q.channel_id.as_deref(),
+        q.limit.unwrap_or(100),
+    )
+    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    Ok(Json(json!({"count": rows.len(), "entries": rows})))
 }
 
 async fn api_experiments(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
+    Query(q): Query<ExperimentsQuery>,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/experiments", "Viewer")?;
-    Ok(Json(json!({"count": 0, "experiments": []})))
+    let rows = list_experiments(
+        &state.config.db_path,
+        q.study_name.as_deref(),
+        q.limit.unwrap_or(100),
+    )
+    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    Ok(Json(json!({"count": rows.len(), "experiments": rows})))
 }
 
 async fn api_watchdog(
@@ -537,9 +599,16 @@ async fn api_notifications(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
+    Query(q): Query<NotificationsQuery>,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/notifications", "Viewer")?;
-    Ok(Json(json!({"count": 0, "alerts": []})))
+    let rows = list_alerts(
+        &state.config.db_path,
+        q.unacknowledged_only.unwrap_or(false),
+        q.limit.unwrap_or(50),
+    )
+    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    Ok(Json(json!({"count": rows.len(), "alerts": rows})))
 }
 
 async fn api_ack_notification(
@@ -548,7 +617,7 @@ async fn api_ack_notification(
     headers: HeaderMap,
     Path(alert_id): Path<String>,
 ) -> ApiResp {
-    check_auth(
+    let user = check_auth(
         &state,
         &headers,
         peer,
@@ -556,7 +625,18 @@ async fn api_ack_notification(
         "/api/v1/notifications/{alert_id}/ack",
         "Operator",
     )?;
-    Ok(Json(json!({"alert_id": alert_id, "acknowledged": false})))
+    let ok = acknowledge_alert(&state.config.db_path, &alert_id, &user.username)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    let _ = state.rbac.log_audit_event(AuditEvent {
+        actor: &user.username,
+        role: &user.role,
+        action: "ack_notification",
+        resource: &alert_id,
+        correlation_id: None,
+        status: if ok { "ok" } else { "not_found" },
+        details: None,
+    });
+    Ok(Json(json!({"alert_id": alert_id, "acknowledged": ok})))
 }
 
 async fn api_get_parameters(

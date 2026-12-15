@@ -159,3 +159,48 @@ fn edge_hmac_vector_sanitization_and_telegram_escaping() {
     assert!(!is_chat_authorized("99999", "12345,67890"));
     assert!(is_chat_authorized("99999", ""));
 }
+
+#[tokio::test]
+async fn websocket_streams_json_frames_and_stops_cleanly() {
+    use futures_util::SinkExt;
+    use std::sync::{Arc, Mutex};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_task = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await
+            && let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await
+        {
+            let _ = ws
+                .send(Message::Text(r#"{"issueNumber":"20261215100050099","number":"7"}"#.into()))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let _ = ws.close(None).await;
+        }
+    });
+
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let rx_clone = Arc::clone(&received);
+    let mut client = WinGoWebSocketClient::new(Some(format!("ws://{addr}/stream")))
+        .with_reconnect_bounds(0.05, 0.2)
+        .with_on_message(Arc::new(move |val| {
+            rx_clone.lock().unwrap().push(val);
+        }));
+    assert!(client.start());
+
+    for _ in 0..40 {
+        if client.status_snapshot().messages_received >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let snap = client.status_snapshot();
+    assert_eq!(snap.messages_received, 1);
+    assert_eq!(received.lock().unwrap()[0]["number"], json!("7"));
+    client.stop();
+    assert_eq!(client.status_snapshot().state, "stopped");
+    let _ = server_task.await;
+}

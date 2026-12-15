@@ -4,7 +4,9 @@ use wingo_core::types::{CanonicalRecord, DrawColor, DrawSize};
 use wingo_store::auth::{hash_password, verify_password, RBACManager};
 use wingo_store::backup_dr::BackupDRManager;
 use wingo_store::connection::scoped_connection;
-use wingo_store::mlops::ChampionChallengerManager;
+use wingo_store::mlops::{
+    acknowledge_alert, list_alerts, list_evaluations, list_experiments, ChampionChallengerManager,
+};
 use wingo_store::parameters::{parameter_specs, ParameterManager};
 use wingo_store::repository::{load_records, upsert_canonical_records};
 use wingo_store::schema::initialize_schema;
@@ -128,4 +130,34 @@ fn rbac_parameters_dr_backup_and_mlops_gate() {
     // Champion-Challenger gate
     let verdict = ChampionChallengerManager::evaluate_challenger(Some(0.24), Some(0.05), 0.23, 0.04, 40, true);
     assert!(verdict.promote);
+
+    // Seed evaluation_ledger, experiments, and alert_history and verify DuckDB MLOps queries
+    scoped_connection(&db_path, false, 5.0, |conn| {
+        initialize_schema(conn)?;
+        conn.execute(
+            "INSERT INTO evaluation_ledger (eval_id, model_family, accuracy, brier_score, passed_gate)
+             VALUES ('ev1', 'markov', 0.56, 0.23, TRUE)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO experiments (experiment_id, study_name, model_family, search_method, trial_number, objective_name, objective_value)
+             VALUES ('exp1', 'std_study', 'markov', 'grid', 1, 'brier', 0.23)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO alert_history (alert_id, severity, category, title, message, dedup_key)
+             VALUES ('alt1', 'warning', 'drift', 'Drift spike', 'KS p < 0.01', 'drift:ks')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(list_evaluations(&db_path, Some("markov"), None, 10).unwrap().len(), 1);
+    assert_eq!(list_evaluations(&db_path, Some("hmm"), None, 10).unwrap().len(), 0);
+    assert_eq!(list_experiments(&db_path, Some("std_study"), 10).unwrap().len(), 1);
+    assert_eq!(list_alerts(&db_path, true, 10).unwrap().len(), 1);
+    assert!(acknowledge_alert(&db_path, "alt1", "owner").unwrap());
+    assert_eq!(list_alerts(&db_path, true, 10).unwrap().len(), 0);
+    assert_eq!(list_alerts(&db_path, false, 10).unwrap().len(), 1);
 }

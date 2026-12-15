@@ -228,13 +228,14 @@ impl AppState {
     pub async fn try_sidecar_get(&self, path: &str) -> Option<Value> {
         let base = self.config.ml_sidecar_url.as_ref()?;
         let url = format!("{}{}", base.trim_end_matches('/'), path);
-        let resp = self
-            .http
-            .get(url)
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-            .ok()?;
+        let mut req = self.http.get(url).timeout(Duration::from_secs(3));
+        if let Ok(sec) = std::env::var("WINGO_ML_SIDECAR_SECRET") {
+            let trimmed = sec.trim();
+            if !trimmed.is_empty() {
+                req = req.header("X-WinGo-Sidecar-Secret", trimmed);
+            }
+        }
+        let resp = req.send().await.ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -244,14 +245,14 @@ impl AppState {
     pub async fn try_sidecar_post(&self, path: &str, body: &Value) -> Option<Value> {
         let base = self.config.ml_sidecar_url.as_ref()?;
         let url = format!("{}{}", base.trim_end_matches('/'), path);
-        let resp = self
-            .http
-            .post(url)
-            .timeout(Duration::from_secs(30))
-            .json(body)
-            .send()
-            .await
-            .ok()?;
+        let mut req = self.http.post(url).timeout(Duration::from_secs(30)).json(body);
+        if let Ok(sec) = std::env::var("WINGO_ML_SIDECAR_SECRET") {
+            let trimmed = sec.trim();
+            if !trimmed.is_empty() {
+                req = req.header("X-WinGo-Sidecar-Secret", trimmed);
+            }
+        }
+        let resp = req.send().await.ok()?;
         if !resp.status().is_success() {
             return None;
         }
