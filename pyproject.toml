@@ -44,6 +44,11 @@ markers = [
     "ui: Streamlit AppTest end-to-end UI tests",
     "benchmark: wall-clock latency budget tests",
 ]
+filterwarnings = [
+    "ignore:The opentelemetry\\._logs module is deprecated:DeprecationWarning:fastapi\\.telemetry\\._api",
+    "ignore:Using `httpx` with `starlette\\.testclient` is deprecated::starlette\\.testclient",
+    "ignore:Using `httpx` with `starlette\\.testclient` is deprecated::fastapi\\.testclient",
+]
 
 [tool.ruff]
 target-version = "py312"

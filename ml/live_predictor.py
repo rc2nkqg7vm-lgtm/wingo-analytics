@@ -403,6 +403,57 @@ def compute_gpu_live_report(df: pd.DataFrame, *, prefer_gpu: bool = True) -> dic
     }
 
 
+def _append_row_preserving_dtypes(
+    ordered_df: pd.DataFrame,
+    *,
+    updates: dict[str, Any],
+    next_ts_utc: datetime,
+    fallback_ts_col: Optional[str] = None,
+) -> pd.DataFrame:
+    """Append one row by duplicating the last row so Pandas preserves dtypes without NaT concat warnings."""
+    base = ordered_df.reset_index(drop=True)
+    ts_col = (
+        fallback_ts_col
+        or ("timestamp_utc" if "timestamp_utc" in base.columns else ("timestamp" if "timestamp" in base.columns else "timestamp_utc"))
+    )
+    if base.empty:
+        row = dict(updates)
+        row.setdefault("channel_id", "wingo_30s")
+        row.setdefault(ts_col, next_ts_utc.isoformat())
+        return pd.DataFrame([row])
+
+    # Duplicate the last row via iloc instead of pd.concat so homogeneous datetime64/NaT
+    # and integer dtypes are preserved without Pandas/NumPy generic-unit NaT warnings.
+    out = base.iloc[list(range(len(base))) + [len(base) - 1]].reset_index(drop=True)
+    pos = len(out) - 1
+    for k, v in updates.items():
+        if k in out.columns:
+            out.at[pos, k] = v
+        else:
+            out.loc[pos, k] = v
+
+    ts_iso = next_ts_utc.isoformat()
+    ts_written = False
+    for col in ("timestamp_utc", "timestamp", "event_time_utc"):
+        if col not in out.columns:
+            continue
+        dtype = out[col].dtype
+        if isinstance(dtype, pd.DatetimeTZDtype) or pd.api.types.is_datetime64_any_dtype(dtype):
+            ts = pd.Timestamp(next_ts_utc)
+            tz = getattr(dtype, "tz", None)
+            if tz is not None:
+                ts = ts.tz_localize("UTC").tz_convert(tz) if ts.tzinfo is None else ts.tz_convert(tz)
+            elif ts.tzinfo is not None:
+                ts = ts.tz_convert("UTC").tz_localize(None)
+            out.at[pos, col] = ts
+        else:
+            out.at[pos, col] = ts_iso
+        ts_written = True
+    if not ts_written:
+        out.loc[pos, ts_col] = ts_iso
+    return out
+
+
 def _append_future_sentinel_row(
     ordered_df: pd.DataFrame,
     *,
@@ -410,26 +461,22 @@ def _append_future_sentinel_row(
     next_ts_utc: datetime,
 ) -> pd.DataFrame:
     """Append one dummy future target row cleanly for causal Lag/Seq inference without target leakage."""
-    base = ordered_df.copy()
-    last_row = base.iloc[-1].to_dict() if not base.empty else {}
-    channel_id = str(last_row.get("channel_id") or "wingo_30s")
-    ts_col = "timestamp_utc" if "timestamp_utc" in base.columns else ("timestamp" if "timestamp" in base.columns else "timestamp_utc")
-
-    sentinel = dict(last_row)
-    sentinel["channel_id"] = channel_id
-    sentinel["period"] = str(next_period)
-    sentinel["number"] = 0  # Strictly masked/unused in causal features for the final row
-    sentinel["big_small"] = "Small"
-    sentinel["colors"] = "red|violet"
-    sentinel[ts_col] = next_ts_utc.isoformat()
-    if "timestamp" in base.columns:
-        sentinel["timestamp"] = next_ts_utc.isoformat()
-    if "timestamp_utc" in base.columns:
-        sentinel["timestamp_utc"] = next_ts_utc.isoformat()
-    if "event_time_utc" in base.columns:
-        sentinel["event_time_utc"] = next_ts_utc.isoformat()
-
-    return pd.concat([base, pd.DataFrame([sentinel])], ignore_index=True)
+    channel_id = (
+        str(ordered_df.iloc[-1].get("channel_id") or "wingo_30s")
+        if ordered_df is not None and not ordered_df.empty
+        else "wingo_30s"
+    )
+    return _append_row_preserving_dtypes(
+        ordered_df,
+        updates={
+            "channel_id": channel_id,
+            "period": str(next_period),
+            "number": 0,  # Strictly masked/unused in causal features for the final row
+            "big_small": "Small",
+            "colors": "red|violet",
+        },
+        next_ts_utc=next_ts_utc,
+    )
 
 
 def compute_gpu_latent_projection(df: pd.DataFrame, n_samples: int = 60) -> dict[str, Any]:
@@ -1809,20 +1856,17 @@ class LivePredictionEngine:
 
             # Advance autoregressive sequence with predicted digit
             nums_hist.append(int(best_digit))
-            rolled = dict(sim_df.iloc[-1].to_dict())
-            rolled["period"] = target_period
-            rolled["number"] = best_digit
-            rolled["big_small"] = BIG_SMALL_BY_NUMBER[best_digit]
-            rolled["colors"] = "|".join(COLOURS_BY_NUMBER[best_digit])
-            ts_iso = target_ts_utc.isoformat()
-            ts_updated = False
-            for tc in ("timestamp_utc", "timestamp", "event_time_utc"):
-                if tc in rolled:
-                    rolled[tc] = ts_iso
-                    ts_updated = True
-            if not ts_updated:
-                rolled["timestamp_utc"] = ts_iso
-            sim_df = pd.concat([sim_df, pd.DataFrame([rolled])], ignore_index=True)
+            sim_df = _append_row_preserving_dtypes(
+                sim_df,
+                updates={
+                    "period": target_period,
+                    "number": int(best_digit),
+                    "big_small": BIG_SMALL_BY_NUMBER[best_digit],
+                    "colors": "|".join(COLOURS_BY_NUMBER[best_digit]),
+                },
+                next_ts_utc=target_ts_utc,
+                fallback_ts_col="timestamp_utc",
+            )
 
         # Compute Quantum Sniper Optimization & 5-Step Near-100% Sequence Progression
         first_votes = (horizon_rows[0].get("reference_details") or {}).get("model_votes") or [] if horizon_rows else []
