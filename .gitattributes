@@ -1,0 +1,3 @@
+# Ensure GitHub Linguist indexes all Rust sources under wingo-rs/
+*.rs linguist-detectable=true
+wingo-rs/**/*.rs linguist-vendored=false linguist-generated=false linguist-documentation=false
