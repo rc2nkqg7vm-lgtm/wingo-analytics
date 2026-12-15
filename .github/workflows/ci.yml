@@ -30,9 +30,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt maturin
 
-      - name: Build wingo_rs PyO3 extension
+      - name: Build & install wingo_rs PyO3 extension
         run: |
-          maturin develop --release --manifest-path wingo-rs/crates/wingo-py/Cargo.toml
+          maturin build --release --manifest-path wingo-rs/crates/wingo-py/Cargo.toml --out /tmp/wingo-wheels
+          pip install --force-reinstall /tmp/wingo-wheels/*.whl
 
       - name: Static lint check (ruff)
         run: |
