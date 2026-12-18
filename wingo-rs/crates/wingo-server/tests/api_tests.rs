@@ -311,6 +311,35 @@ async fn non_loopback_peer_and_proxied_metrics_require_auth() {
         .unwrap();
     assert_eq!(r_remote.status(), StatusCode::UNAUTHORIZED);
 
+    // Cross-origin CSRF attempts against loopback mutating routes must be rejected (403)
+    let r_csrf_origin = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/system/stop-all")
+                .header("Origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_csrf_origin.status(), StatusCode::FORBIDDEN);
+
+    let r_csrf_sec_fetch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/system/kill")
+                .header("Sec-Fetch-Site", "cross-site")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_csrf_sec_fetch.status(), StatusCode::FORBIDDEN);
+
     // Proxied /metrics requires auth even when hardened_mode == false
     let r_metrics_unauth = app
         .clone()

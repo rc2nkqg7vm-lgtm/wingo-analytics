@@ -226,7 +226,12 @@ def read_uploaded_file(uploaded_file: BinaryIO, filename: str, *, max_bytes: int
     elif suffix in {"csv", "txt"}:
         frame = pd.read_csv(io.BytesIO(content), sep=None, engine="python", dtype=str, nrows=MAX_UPLOAD_ROWS + 1)
     elif suffix == "parquet":
-        frame = pd.read_parquet(io.BytesIO(content))
+        import pyarrow.parquet as pq
+
+        pq_file = pq.ParquetFile(io.BytesIO(content))
+        if pq_file.metadata is not None and pq_file.metadata.num_rows > MAX_UPLOAD_ROWS:
+            raise ValueError(f"Uploaded file exceeds maximum allowed row count ({MAX_UPLOAD_ROWS:,}).")
+        frame = pq_file.read().to_pandas()
     else:
         raise ValueError("Supported formats are .csv, .xlsx, .xls, and .parquet")
     if len(frame) > MAX_UPLOAD_ROWS:

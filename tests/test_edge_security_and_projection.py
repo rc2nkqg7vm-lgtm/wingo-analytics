@@ -322,6 +322,14 @@ def test_streamlit_config_binds_loopback_and_access_jwt_guard() -> None:
     )
     assert ok_ipv6 is True and ident_ipv6 == "local_loopback"
 
+    # Spoofed localhost Host header with non-loopback peer IP must fail closed
+    ok_spoof, _ = evaluate_studio_request_access(
+        {"Host": "localhost:8501"},
+        client_host="203.0.113.5",
+        require_access=False,
+    )
+    assert ok_spoof is False
+
 
 def test_telegram_broadcast_control_endpoints_rbac_and_sanitization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -379,3 +387,38 @@ def test_telegram_broadcast_control_endpoints_rbac_and_sanitization(
     )
     assert m_r.status_code == 200
     assert m_r.json()["mode"] == "sniper_only"
+
+    # Viewer must not trigger live retraining or GPU mode override via query params
+    assert (
+        client.get(
+            "/api/v1/forecast/live?refresh=true",
+            headers={"Authorization": f"Bearer {viewer['api_token']}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            "/api/v1/forecast/live?gpu_mode=pro",
+            headers={"Authorization": f"Bearer {viewer['api_token']}"},
+        ).status_code
+        == 403
+    )
+
+    # Cross-origin mutation on loopback fallback must be rejected (403)
+    monkeypatch.setenv("WINGO_PUBLIC_HARDENED", "0")
+    local_app = create_app(db_path=dbp, fetcher=fetcher, rbac_manager=rbac)
+    local_client = TestClient(local_app)
+    assert (
+        local_client.post(
+            "/api/v1/system/stop-all",
+            headers={"Origin": "https://evil.example"},
+        ).status_code
+        == 403
+    )
+    assert (
+        local_client.post(
+            "/api/v1/system/kill",
+            headers={"Sec-Fetch-Site": "cross-site"},
+        ).status_code
+        == 403
+    )

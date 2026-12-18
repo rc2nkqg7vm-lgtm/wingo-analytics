@@ -364,6 +364,17 @@ def create_app(
                     resource=request.url.path,
                 )
                 raise HTTPException(status_code=401, detail="Authentication required.")
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+                if sec_fetch == "cross-site":
+                    raise HTTPException(status_code=403, detail="Cross-site loopback mutation rejected.")
+                origin_hdr = (request.headers.get("origin") or "").strip().lower()
+                if origin_hdr:
+                    from urllib.parse import urlparse
+
+                    parsed_host = (urlparse(origin_hdr).hostname or "").lower()
+                    if parsed_host not in {"127.0.0.1", "localhost", "::1"}:
+                        raise HTTPException(status_code=403, detail="Cross-origin loopback mutation rejected.")
             return {"username": "local_console", "role": "Admin"}
 
         return _checker
@@ -790,6 +801,11 @@ def create_app(
         gpu_mode: Optional[Literal["default", "pro", "high_performance"]] = Query(default=None),
         _u: dict = Depends(_auth_dependency("Viewer")),
     ) -> dict[str, Any]:
+        if (refresh or gpu_mode is not None) and not rbac.has_permission(_u["role"], "Operator"):
+            raise HTTPException(
+                status_code=403,
+                detail="Role lacks required 'Operator' privilege to refresh or change GPU mode.",
+            )
         f = _get_fetcher()
         recs = f.get_live_recent_rounds(1)
         cur_p = str(recs[-1].get("period", "")) if recs else ""

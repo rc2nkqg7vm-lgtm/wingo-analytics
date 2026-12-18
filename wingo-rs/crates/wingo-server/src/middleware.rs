@@ -294,6 +294,37 @@ pub fn authorize_request(
         ));
     }
 
+    if matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
+        let sec_fetch = headers
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if sec_fetch == "cross-site" {
+            return Err((
+                StatusCode::FORBIDDEN,
+                r#"{"detail":"Cross-site loopback mutation rejected."}"#.into(),
+            ));
+        }
+        if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+            let trimmed = origin.trim();
+            if !trimmed.is_empty() {
+                let host = reqwest::Url::parse(trimmed)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    .unwrap_or_default();
+                let clean = host.trim_matches(['[', ']']);
+                if !matches!(clean, "127.0.0.1" | "localhost" | "::1") {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        r#"{"detail":"Cross-origin loopback mutation rejected."}"#.into(),
+                    ));
+                }
+            }
+        }
+    }
+
     Ok(AuthUser {
         username: "local_console".into(),
         role: "Admin".into(),

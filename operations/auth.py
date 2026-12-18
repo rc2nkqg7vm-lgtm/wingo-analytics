@@ -263,6 +263,7 @@ def verify_cf_access_jwt(
 def evaluate_studio_request_access(
     headers: dict[str, str],
     *,
+    client_host: Optional[str] = None,
     require_access: Optional[bool] = None,
     team_domain: Optional[str] = None,
     expected_aud: Optional[str] = None,
@@ -279,13 +280,14 @@ def evaluate_studio_request_access(
     proxy_headers = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "forwarded", "cf-access-jwt-assertion")
     has_proxy_hdr = any(bool(norm.get(h)) for h in proxy_headers)
     remote_host = bool(raw_host) and raw_host not in {"127.0.0.1", "localhost", "::1"}
+    remote_peer = client_host is not None and str(client_host).strip().lower() not in {"127.0.0.1", "localhost", "::1"}
     enforced = (
         (os.environ.get("WINGO_REQUIRE_CF_ACCESS", "0") == "1")
         if require_access is None
         else bool(require_access)
     )
 
-    if not enforced and not has_proxy_hdr and not remote_host:
+    if not enforced and not has_proxy_hdr and not remote_host and not remote_peer:
         return True, "local_loopback"
 
     t_domain = (team_domain if team_domain is not None else os.environ.get("WINGO_CF_TEAM_DOMAIN", "")).strip()

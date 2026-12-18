@@ -37,7 +37,7 @@ def generate_certificates(
             "req",
             "-x509",
             "-newkey",
-            "rsa:2048",
+            "rsa:4096",
             "-keyout",
             str(key_path),
             "-out",

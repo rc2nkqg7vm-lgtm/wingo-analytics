@@ -51,6 +51,19 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
         provided = (self.headers.get("X-WinGo-Sidecar-Secret") or "").strip()
         return bool(provided and hmac.compare_digest(provided, expected))
 
+    def _check_csrf_origin(self) -> bool:
+        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch == "cross-site":
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if origin:
+            from urllib.parse import urlparse
+
+            host = (urlparse(origin).hostname or "").lower()
+            if host not in {"127.0.0.1", "localhost", "::1"}:
+                return False
+        return True
+
     def _read_json_body(self) -> dict[str, Any]:
         raw_len = (self.headers.get("Content-Length") or "0").strip()
         try:
@@ -61,6 +74,9 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
             raise ValueError("Content-Length out of range (max 2MB)")
         if length == 0:
             return {}
+        ctype = (self.headers.get("Content-Type") or "").strip().lower()
+        if "application/json" not in ctype:
+            raise ValueError("Content-Type must be application/json")
         raw = self.rfile.read(length)
         parsed = json.loads(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
@@ -122,6 +138,9 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._check_secret():
             self._send_json(403, {"detail": "unauthorized"})
+            return
+        if not self._check_csrf_origin():
+            self._send_json(403, {"detail": "cross_origin_rejected"})
             return
         try:
             body = self._read_json_body()

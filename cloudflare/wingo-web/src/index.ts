@@ -25,11 +25,34 @@ async function readBoundedBody(request: Request, maxBytes: number): Promise<{ te
 			return { tooLarge: true };
 		}
 	}
-	const buf = await request.arrayBuffer();
-	if (buf.byteLength > maxBytes) {
-		return { tooLarge: true };
+	if (!request.body) {
+		return { text: "" };
 	}
-	return { text: textDecoder.decode(buf) };
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel("payload_too_large").catch(() => {});
+				return { tooLarge: true };
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const merged = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		merged.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return { text: textDecoder.decode(merged) };
 }
 
 const SENSITIVE_PATH_PREFIXES = [
