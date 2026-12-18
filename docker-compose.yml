@@ -4,12 +4,19 @@ services:
     entrypoint: []
     command: ["uvicorn", "api.server:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
       - ./out_exports:/app/out_exports
     environment:
       - PYTHONUNBUFFERED=1
+      - WINGO_DB_PATH=${WINGO_DB_PATH:-/app/data/database/wingo.duckdb}
+      - WINGO_PUBLIC_HARDENED=${WINGO_PUBLIC_HARDENED:-1}
+      - WINGO_TRUST_CF_HEADERS=${WINGO_TRUST_CF_HEADERS:-0}
+      - WINGO_TUNNEL_SHARED_SECRET=${WINGO_TUNNEL_SHARED_SECRET:-}
+      - WINGO_API_KEY=${WINGO_API_KEY:-}
+      - WINGO_ML_SIDECAR_URL=${WINGO_ML_SIDECAR_URL:-}
+      - WINGO_ML_SIDECAR_SECRET=${WINGO_ML_SIDECAR_SECRET:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
       interval: 15s
@@ -26,6 +33,7 @@ services:
       - ./logs:/app/logs
     environment:
       - PYTHONUNBUFFERED=1
+      - WINGO_DB_PATH=${WINGO_DB_PATH:-/app/data/database/wingo.duckdb}
     depends_on:
       - api
     restart: unless-stopped
@@ -35,12 +43,15 @@ services:
     entrypoint: []
     command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     volumes:
       - ./data:/app/data
       - ./out_exports:/app/out_exports
     environment:
       - PYTHONUNBUFFERED=1
+      - WINGO_DB_PATH=${WINGO_DB_PATH:-/app/data/database/wingo.duckdb}
+      - WINGO_REQUIRE_CF_ACCESS=${WINGO_REQUIRE_CF_ACCESS:-1}
+      - WINGO_API_KEY=${WINGO_API_KEY:-}
     depends_on:
       - api
     restart: unless-stopped

@@ -63,7 +63,7 @@ Dual logs are emitted via `core/logging_config.py` (resolved cleanly against `PR
 
 ```bash
 docker compose up --build
-# With GPU resource reservations and healthcheck overlay:
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Standalone production stack (single supervised container + GPU reservation; do not layer with docker-compose.yml):
+docker compose -f docker-compose.prod.yml up -d --build
 ```
-Windows Task Scheduler and Linux systemd templates live in `scripts/windows/` and `scripts/linux/`. Cloudflare Edge Worker deployment notes live in [cloudflare/SECURITY_RUNBOOK.md](cloudflare/SECURITY_RUNBOOK.md).
+Both Compose files bind host ports to `127.0.0.1` (`8000` / `8501`) and default `WINGO_PUBLIC_HARDENED=1` and `WINGO_REQUIRE_CF_ACCESS=1`; set `WINGO_API_KEY` and `WINGO_TUNNEL_SHARED_SECRET` in `.env` before exposing behind Cloudflare Tunnel. Windows Task Scheduler and Linux systemd templates live in `scripts/windows/` and `scripts/linux/`. Cloudflare Edge Worker deployment notes live in [cloudflare/SECURITY_RUNBOOK.md](cloudflare/SECURITY_RUNBOOK.md).

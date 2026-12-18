@@ -9,8 +9,8 @@ services:
     container_name: wingo_production_platform
     restart: always
     ports:
-      - "8501:8501"  # Apple-Style Streamlit Command Center
-      - "8000:8000"  # FastAPI REST / Prometheus / Health Endpoints
+      - "127.0.0.1:8501:8501"  # Streamlit Command Center (loopback-only; front with Cloudflare Tunnel)
+      - "127.0.0.1:8000:8000"  # FastAPI / REST / Prometheus / Health Endpoints (loopback-only)
     volumes:
       - wingo_data:/app/data
       - wingo_logs:/app/logs
@@ -20,6 +20,14 @@ services:
       - WINGO_ENV=production
       - DUCKDB_TIMEOUT=8.0
       - CUDA_VISIBLE_DEVICES=0
+      - WINGO_DB_PATH=${WINGO_DB_PATH:-/app/data/database/wingo.duckdb}
+      - WINGO_PUBLIC_HARDENED=${WINGO_PUBLIC_HARDENED:-1}
+      - WINGO_REQUIRE_CF_ACCESS=${WINGO_REQUIRE_CF_ACCESS:-1}
+      - WINGO_TRUST_CF_HEADERS=${WINGO_TRUST_CF_HEADERS:-0}
+      - WINGO_TUNNEL_SHARED_SECRET=${WINGO_TUNNEL_SHARED_SECRET:-}
+      - WINGO_API_KEY=${WINGO_API_KEY:-}
+      - WINGO_ML_SIDECAR_URL=${WINGO_ML_SIDECAR_URL:-}
+      - WINGO_ML_SIDECAR_SECRET=${WINGO_ML_SIDECAR_SECRET:-}
     deploy:
       resources:
         limits:
