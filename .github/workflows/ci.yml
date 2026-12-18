@@ -153,7 +153,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Audit Cloudflare Worker npm dependencies (non-blocking)
+      - name: Audit Cloudflare Worker npm dependencies
         working-directory: cloudflare/wingo-web
-        continue-on-error: true
         run: npm audit --audit-level=high
