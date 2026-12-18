@@ -15,13 +15,13 @@ const AdminConsole = lazy(() => import("./admin.tsx"));
 
 const LIVE_CACHE_KEY = "wingo:last_live_v1";
 
-function readInitialLiveSnapshot(): PublicLivePayload {
+function readInitialLiveState(): { payload: PublicLivePayload; fromOfflineCache: boolean } {
 	try {
 		const el = document.getElementById("wingo-bootstrap");
 		if (el && el.textContent) {
 			const parsed = JSON.parse(el.textContent) as PublicLivePayload;
 			if (parsed && typeof parsed === "object") {
-				return parsed;
+				return { payload: parsed, fromOfflineCache: false };
 			}
 		}
 	} catch {
@@ -32,13 +32,13 @@ function readInitialLiveSnapshot(): PublicLivePayload {
 		if (cached) {
 			const parsed = JSON.parse(cached) as PublicLivePayload;
 			if (parsed && typeof parsed === "object") {
-				return parsed;
+				return { payload: parsed, fromOfflineCache: true };
 			}
 		}
 	} catch {
 		// ignore corrupted storage
 	}
-	return {};
+	return { payload: {}, fromOfflineCache: false };
 }
 
 function normalizeClientWatchlist(rawInputs: string[]): string[] {
@@ -87,7 +87,9 @@ function getFirebaseClient() {
 }
 
 export function App() {
-	const [live, setLive] = useState<PublicLivePayload>(() => readInitialLiveSnapshot());
+	const [initialLive] = useState(() => readInitialLiveState());
+	const [live, setLive] = useState<PublicLivePayload>(initialLive.payload);
+	const [isOfflineCache, setIsOfflineCache] = useState<boolean>(initialLive.fromOfflineCache);
 	const [session, setSession] = useState<SessionState>({
 		authenticated: false,
 		role: "viewer",
@@ -162,15 +164,20 @@ export function App() {
 	}, [tab, session.authenticated]);
 
 	async function refreshLive() {
-		const res = await fetch("/api/public/live");
-		if (res.ok) {
-			const payload = (await res.json()) as PublicLivePayload;
-			setLive(payload);
-			try {
-				window.localStorage.setItem(LIVE_CACHE_KEY, JSON.stringify(payload));
-			} catch {
-				// ignore storage quota
+		try {
+			const res = await fetch("/api/public/live");
+			if (res.ok) {
+				const payload = (await res.json()) as PublicLivePayload;
+				setLive(payload);
+				setIsOfflineCache(false);
+				try {
+					window.localStorage.setItem(LIVE_CACHE_KEY, JSON.stringify(payload));
+				} catch {
+					// ignore storage quota
+				}
 			}
+		} catch {
+			setIsOfflineCache(true);
 		}
 	}
 
@@ -372,14 +379,32 @@ export function App() {
 	const countdownS = Math.max(0, Math.min(30, live.clock?.countdown_s ?? 0));
 	const roundProgressRawPct = ((30 - countdownS) / 30) * 100;
 	const privileged = Boolean(session.isPrivileged || session.isAdmin);
+	const edgeFreshness = live.edge_freshness;
+	const snapshotAge = edgeFreshness?.snapshot_age_s;
+	const isStale = Boolean(edgeFreshness?.stale);
+	const syncStatusClass = isOfflineCache
+		? "wg-status-degraded"
+		: isStale
+			? "wg-status-stale"
+			: "wg-status-live";
+	const syncStatusLabel = isOfflineCache
+		? "Offline Cached Snapshot"
+		: isStale
+			? `Stale Edge Snapshot${typeof snapshotAge === "number" ? ` · ${snapshotAge}s` : ""}`
+			: "Live Edge Sync";
 
 	return (
 		<main className="wg-shell">
 			<header className="wg-header">
 				<div style={{ flex: "1 1 320px" }}>
-					<span className="wg-badge">Cloudflare Edge · WinGo Command &amp; Research</span>
+					<div className="wg-header-badges">
+						<span className="wg-badge">Cloudflare Edge · WinGo Command &amp; Research</span>
+						<span className={`wg-status-pill ${syncStatusClass}`} role="status" aria-live="polite">
+							{syncStatusLabel}
+						</span>
+					</div>
 					<h1 className="wg-title">WinGo 30s Live AI Observatory</h1>
-					<p className="wg-sub">
+					<p className="wg-sub wg-tabular">
 						Period {live.clock?.period || "-"} · Phase {live.clock?.phase || "OPEN"} · Countdown{" "}
 						{live.clock?.countdown_s ?? 0}s · {live.clock?.server_time_ist || "IST (UTC+05:30)"}
 					</p>
@@ -436,6 +461,7 @@ export function App() {
 				<LiveCommandHome
 					live={live}
 					session={session}
+					isOfflineCache={isOfflineCache}
 					onGoToWatchlist={() => setTab("watchlist")}
 					onGoToResearch={() => setTab("research")}
 				/>

@@ -31,8 +31,15 @@ it("blocks scanner paths and backend API internals fail-closed", async () => {
 it("serves sanitized public live signal from KV after signed HMAC publish", async () => {
 	const emptyRes = await SELF.fetch("https://example.com/api/public/live");
 	expect(emptyRes.status).toBe(200);
-	const emptyJson = (await emptyRes.json()) as { status?: string };
+	expect(emptyRes.headers.get("X-WinGo-Snapshot-Stale")).toBe("true");
+	const emptyJson = (await emptyRes.json()) as {
+		status?: string;
+		edge_freshness?: { stale?: boolean; stale_threshold_s?: number; snapshot_age_s?: number | null };
+	};
 	expect(emptyJson.status).toBe("awaiting_snapshot");
+	expect(emptyJson.edge_freshness?.stale).toBe(true);
+	expect(emptyJson.edge_freshness?.stale_threshold_s).toBe(45);
+	expect(emptyJson.edge_freshness?.snapshot_age_s).toBeNull();
 
 	const payload = JSON.stringify({
 		schema_version: 1,
@@ -64,8 +71,16 @@ it("serves sanitized public live signal from KV after signed HMAC publish", asyn
 
 	const liveRes = await SELF.fetch("https://example.com/api/public/live");
 	expect(liveRes.status).toBe(200);
-	const liveJson = (await liveRes.json()) as { next_1_summary?: { predicted_size?: string } };
+	expect(liveRes.headers.get("X-WinGo-Snapshot-Stale")).toBe("false");
+	expect(Number(liveRes.headers.get("X-WinGo-Snapshot-Age-S"))).toBeGreaterThanOrEqual(0);
+	const liveJson = (await liveRes.json()) as {
+		next_1_summary?: { predicted_size?: string };
+		edge_freshness?: { stale?: boolean; stale_threshold_s?: number; snapshot_age_s?: number | null };
+	};
 	expect(liveJson.next_1_summary?.predicted_size).toBe("Big");
+	expect(liveJson.edge_freshness?.stale).toBe(false);
+	expect(liveJson.edge_freshness?.stale_threshold_s).toBe(45);
+	expect(typeof liveJson.edge_freshness?.snapshot_age_s).toBe("number");
 });
 
 it("denies anonymous consumers from admin routes and Turnstile-protected auth without tokens", async () => {
@@ -149,6 +164,7 @@ it("embeds XSS-safe inline snapshot bootstrap into root HTML for 0ms first paint
 	expect(htmlRes.status).toBe(200);
 	const html = await htmlRes.text();
 	expect(html).toContain('id="wingo-bootstrap"');
+	expect(html).toContain('"edge_freshness"');
 	expect(html).not.toContain("</script><script>alert(1)");
 	expect(html).toContain("\\u003c/script\\u003e");
 });
@@ -168,8 +184,15 @@ it("anchors Goal-Gradient progress partly filled at start", async () => {
 
 it("enforces owner/operator/admin role resolution and blocks new admin proxy routes for anonymous users", async () => {
 	const { resolveUserRole, isPrivilegedRole, canAccessAdminRoute } = await import("../src/index.ts");
-	expect(resolveUserRole("raghvendrajaiswal1234@gmail.com", "wjayJJ3oY6dMmM4Mkp1JgBEGtgn2", true, env)).toBe("owner");
-	expect(resolveUserRole("random@example.com", "random-uid", true, env)).toBe("viewer");
+	const roleTestEnv = {
+		...env,
+		OWNER_EMAILS: "owner@example.com",
+		OWNER_FIREBASE_UID: "",
+		OPERATOR_EMAILS: "operator@example.com",
+	};
+	expect(resolveUserRole("owner@example.com", "owner-uid-1", true, roleTestEnv as typeof env)).toBe("owner");
+	expect(resolveUserRole("operator@example.com", "op-uid-1", true, roleTestEnv as typeof env)).toBe("operator");
+	expect(resolveUserRole("random@example.com", "random-uid", true, roleTestEnv as typeof env)).toBe("viewer");
 	expect(isPrivilegedRole("operator")).toBe(true);
 	expect(isPrivilegedRole("viewer")).toBe(false);
 	expect(canAccessAdminRoute("/api/admin/parameters", "POST", "operator")).toBe(false);
@@ -253,6 +276,42 @@ it("rejects oversized /internal/publish bodies and normalizes FastAPI live forec
 	expect(normalized.horizons[0]?.confidenceVal).toBe(0.64);
 	expect(normalized.stakeDirective).toBe("2u");
 	expect(normalized.hedgeHeadline).toBe("Green (1.5u) + #7 (0.5u)");
+
+	const rustFallback = normalizeForecastSnapshot({
+		horizon: [
+			{
+				step: 1,
+				predicted_digit: 3,
+				predicted_size: "Small",
+				predicted_color: "Green",
+				big_prob: 0.42,
+				small_prob: 0.58,
+			},
+		],
+		regime: {
+			active_regime: "ALTERNATION",
+			regime_probs: { momentum: 0.2, alternation: 0.6, diffusion: 0.2 },
+		},
+		hedging: {
+			status: "HEDGED",
+			total_hedged_outlay_inr: 150,
+		},
+		provenance: {
+			source: "rust_cpu_fallback",
+			engine: "rust_markov_hmm_fallback",
+			cuda_available: false,
+			degraded: true,
+			degraded_reason: "ml_sidecar_unconfigured",
+		},
+	});
+	expect(rustFallback.horizons[0]?.horizonLabel).toBe("NEXT-1");
+	expect(rustFallback.horizons[0]?.confidenceVal).toBeCloseTo(0.58, 5);
+	expect(rustFallback.regimeInfo?.regime).toBe("ALTERNATION");
+	expect(rustFallback.regimeInfo?.p_alternation).toBe(0.6);
+	expect(rustFallback.hedgeHeadline).toBe("HEDGED · Outlay ₹150");
+	expect(rustFallback.provenance?.degraded).toBe(true);
+	expect(rustFallback.provenance?.source).toBe("rust_cpu_fallback");
+	expect(rustFallback.provenance?.degradedReason).toBe("ml_sidecar_unconfigured");
 });
 
 it("enforces Firebase JWT auth, viewer watchlist CRUD, operator 403 on admin POST, 400/502/409 error paths", async () => {

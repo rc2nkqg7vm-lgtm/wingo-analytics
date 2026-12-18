@@ -511,6 +511,69 @@ function applyHtmlSecurityHeaders(response: Response, nonce: string): Response {
 	});
 }
 
+const SNAPSHOT_STALE_SECONDS = 45;
+
+interface EdgeFreshness {
+	snapshot_age_s: number | null;
+	stale: boolean;
+	stale_threshold_s: number;
+	published_at_ms: number | null;
+}
+
+function computeSnapshotFreshness(
+	rawValue: string | null,
+	metadata: { publishedAtMs?: number } | null | undefined,
+): EdgeFreshness {
+	if (!rawValue) {
+		return {
+			snapshot_age_s: null,
+			stale: true,
+			stale_threshold_s: SNAPSHOT_STALE_SECONDS,
+			published_at_ms: null,
+		};
+	}
+	let publishedAtMs: number | null = null;
+	let ageSeconds: number | null = null;
+	if (metadata && typeof metadata.publishedAtMs === "number" && Number.isFinite(metadata.publishedAtMs)) {
+		publishedAtMs = metadata.publishedAtMs;
+		ageSeconds = Math.max(0, Math.round((Date.now() - metadata.publishedAtMs) / 1000));
+	} else {
+		try {
+			const parsed = JSON.parse(rawValue) as { generated_at_ist?: string };
+			if (typeof parsed.generated_at_ist === "string") {
+				const iso = parsed.generated_at_ist.replace(" IST", "").trim().replace(" ", "T") + "+05:30";
+				const parsedMs = Date.parse(iso);
+				if (Number.isFinite(parsedMs)) {
+					publishedAtMs = parsedMs;
+					ageSeconds = Math.max(0, Math.round((Date.now() - parsedMs) / 1000));
+				}
+			}
+		} catch {
+			ageSeconds = null;
+		}
+	}
+	const stale = ageSeconds === null || ageSeconds > SNAPSHOT_STALE_SECONDS;
+	return {
+		snapshot_age_s: ageSeconds,
+		stale,
+		stale_threshold_s: SNAPSHOT_STALE_SECONDS,
+		published_at_ms: publishedAtMs,
+	};
+}
+
+function enrichPublicSnapshotWithFreshness(rawValue: string, freshness: EdgeFreshness): string {
+	try {
+		const parsed = JSON.parse(rawValue) as Record<string, unknown>;
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			parsed.edge_freshness = freshness;
+			return JSON.stringify(parsed);
+		}
+	} catch {
+		// pass through raw JSON if unparseable
+	}
+	return rawValue;
+}
+
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const correlationId = resolveCorrelationId(request);
@@ -552,33 +615,18 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 				status: "awaiting_snapshot",
 				snapshot_age_s: null,
 				stale: true,
+				stale_threshold_s: SNAPSHOT_STALE_SECONDS,
 				timezone: "IST (UTC+05:30)",
 				correlationId,
 			});
 		}
-		let ageSeconds: number | null = null;
-		if (metadata && typeof metadata.publishedAtMs === "number" && Number.isFinite(metadata.publishedAtMs)) {
-			ageSeconds = Math.max(0, Math.round((Date.now() - metadata.publishedAtMs) / 1000));
-		} else {
-			try {
-				const parsed = JSON.parse(value) as { generated_at_ist?: string };
-				if (typeof parsed.generated_at_ist === "string") {
-					const iso = parsed.generated_at_ist.replace(" IST", "").trim().replace(" ", "T") + "+05:30";
-					const parsedMs = Date.parse(iso);
-					if (Number.isFinite(parsedMs)) {
-						ageSeconds = Math.max(0, Math.round((Date.now() - parsedMs) / 1000));
-					}
-				}
-			} catch {
-				ageSeconds = null;
-			}
-		}
-		const stale = ageSeconds !== null && ageSeconds > 90;
+		const freshness = computeSnapshotFreshness(value, metadata);
 		return jsonResponse({
 			ok: true,
-			status: stale ? "degraded" : "ok",
-			snapshot_age_s: ageSeconds,
-			stale,
+			status: freshness.stale ? "degraded" : "ok",
+			snapshot_age_s: freshness.snapshot_age_s,
+			stale: freshness.stale,
+			stale_threshold_s: freshness.stale_threshold_s,
 			timezone: "IST (UTC+05:30)",
 			correlationId,
 		});
@@ -636,7 +684,10 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 		if (!success) {
 			return jsonResponse({ detail: "Rate limit exceeded" }, 429, { "Retry-After": "10" });
 		}
-		const cached = await env.WINGO_PUBLIC_KV.get("latest");
+		const { value: cached, metadata } = await env.WINGO_PUBLIC_KV.getWithMetadata<{
+			publishedAtMs?: number;
+		}>("latest");
+		const freshness = computeSnapshotFreshness(cached, metadata);
 		if (!cached) {
 			return jsonResponse(
 				{
@@ -653,16 +704,23 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 						top3_accuracy_pct: 30.0,
 						recent_chips: [],
 					},
+					edge_freshness: freshness,
 				},
 				200,
-				{ "Cache-Control": "public, max-age=2, stale-while-revalidate=5" },
+				{
+					"Cache-Control": "public, max-age=2, stale-while-revalidate=5",
+					"X-WinGo-Snapshot-Stale": "true",
+				},
 			);
 		}
-		return new Response(cached, {
+		const enriched = enrichPublicSnapshotWithFreshness(cached, freshness);
+		return new Response(enriched, {
 			status: 200,
 			headers: {
 				"Content-Type": "application/json; charset=utf-8",
 				"Cache-Control": "public, max-age=2, stale-while-revalidate=5",
+				"X-WinGo-Snapshot-Age-S": freshness.snapshot_age_s !== null ? String(freshness.snapshot_age_s) : "",
+				"X-WinGo-Snapshot-Stale": freshness.stale ? "true" : "false",
 				"X-Content-Type-Options": "nosniff",
 				"X-Frame-Options": "DENY",
 				"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -995,7 +1053,7 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 		// 9. Static Assets SPA response with strict CSP v3 nonce + 0ms inline KV bootstrap
 		const nonce = crypto.randomUUID();
 		const assetFetcher = (env as { ASSETS?: Fetcher }).ASSETS;
-		const [assetRes, kvLatest] = await Promise.all([
+		const [assetRes, kvEntry] = await Promise.all([
 			assetFetcher
 				? assetFetcher.fetch(request)
 				: Promise.resolve(
@@ -1004,12 +1062,18 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 							{ status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } },
 						),
 					),
-			env.WINGO_PUBLIC_KV.get("latest"),
+			env.WINGO_PUBLIC_KV.getWithMetadata<{ publishedAtMs?: number }>("latest"),
 		]);
 		const ctype = assetRes.headers.get("Content-Type") || "";
 		if (ctype.includes("text/html")) {
 			const html = await assetRes.text();
-			const bootstrapJson = serializeBootstrapJson(kvLatest);
+			const enrichedBootstrap = kvEntry.value
+				? enrichPublicSnapshotWithFreshness(
+						kvEntry.value,
+						computeSnapshotFreshness(kvEntry.value, kvEntry.metadata),
+					)
+				: null;
+			const bootstrapJson = serializeBootstrapJson(enrichedBootstrap);
 			const bootstrapTag = bootstrapJson
 				? `<script id="wingo-bootstrap" type="application/json" nonce="${nonce}">${bootstrapJson}</script>`
 				: "";

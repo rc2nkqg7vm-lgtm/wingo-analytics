@@ -4,8 +4,16 @@ import type { HomeSubpage } from "./AdminControlDecks.tsx";
 
 const AdminControlDecks = lazy(() => import("./AdminControlDecks.tsx"));
 
+export interface EdgeFreshness {
+	snapshot_age_s?: number | null;
+	stale?: boolean;
+	stale_threshold_s?: number;
+	published_at_ms?: number | null;
+}
+
 export interface PublicLivePayload {
 	generated_at_ist?: string;
+	edge_freshness?: EdgeFreshness;
 	clock?: {
 		period?: string;
 		countdown_s?: number;
@@ -61,6 +69,7 @@ function readInitialSubpage(): HomeSubpage {
 interface LiveCommandHomeProps {
 	live: PublicLivePayload;
 	session: SessionState;
+	isOfflineCache?: boolean;
 	onGoToWatchlist: () => void;
 	onGoToResearch: () => void;
 }
@@ -68,6 +77,7 @@ interface LiveCommandHomeProps {
 export function LiveCommandHome({
 	live,
 	session,
+	isOfflineCache = false,
 	onGoToWatchlist,
 	onGoToResearch,
 }: LiveCommandHomeProps) {
@@ -94,8 +104,23 @@ export function LiveCommandHome({
 		}
 	}, [subpage]);
 
+	const freshness = live.edge_freshness;
+	const isStaleSnapshot = Boolean(freshness?.stale);
+
 	return (
 		<div>
+			{(isOfflineCache || isStaleSnapshot) && (
+				<div className="wg-degraded-banner" role="status" aria-live="polite" style={{ marginTop: 16 }}>
+					<span className={`wg-status-pill ${isOfflineCache ? "wg-status-degraded" : "wg-status-stale"}`}>
+						{isOfflineCache ? "Offline Cache" : "Stale Snapshot"}
+					</span>
+					<span>
+						{isOfflineCache
+							? "Showing last locally cached snapshot while reconnecting to Cloudflare Edge."
+							: `Edge snapshot age is ${typeof freshness?.snapshot_age_s === "number" ? `${freshness.snapshot_age_s}s` : "unknown"} (threshold ${freshness?.stale_threshold_s ?? 45}s).`}
+					</span>
+				</div>
+			)}
 			<section className="wg-card" style={{ marginTop: 18 }}>
 				<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
 					<div>

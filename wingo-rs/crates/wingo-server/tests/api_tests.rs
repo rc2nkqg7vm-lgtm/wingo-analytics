@@ -207,6 +207,12 @@ async fn rbac_enforcement_and_all_44_routes_registered() {
             let body = json_body(resp).await;
             assert_eq!(body["timezone"], json!("IST (UTC+05:30)"));
             assert!(body["next_1"]["predicted_digit"].is_number());
+            assert_eq!(body["provenance"]["degraded"], json!(true));
+            assert_eq!(body["provenance"]["source"], json!("rust_cpu_fallback"));
+            assert!(body["predictions"].is_array());
+            assert!(body["regime_info"]["regime"].is_string());
+            assert!(body["circuit_breaker"]["is_tripped"].is_boolean());
+            assert!(body["sniper_optimization"]["status"].is_string());
         } else if path == "/api/v1/public/projection" {
             let body = json_body(resp).await;
             assert_eq!(body["schema_version"], json!(1));
@@ -247,6 +253,16 @@ async fn rbac_enforcement_and_all_44_routes_registered() {
         };
         let resp = app.clone().oneshot(builder.body(req_body).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "POST {path} failed");
+        if path == "/api/v1/training/live/start" {
+            let b = json_body(resp).await;
+            assert_eq!(b["applied"], json!(false));
+            assert_eq!(b["degraded"], json!(true));
+        } else if path == "/api/v1/telegram/test" {
+            let b = json_body(resp).await;
+            assert_eq!(b["ok"], json!(false));
+            assert_eq!(b["dispatched"], json!(false));
+            assert_eq!(b["degraded"], json!(true));
+        }
     }
 
     // Admin kill switch route responds OK (without terminating unit test process)

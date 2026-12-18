@@ -225,8 +225,10 @@ impl AppState {
         );
     }
 
-    pub async fn try_sidecar_get(&self, path: &str) -> Option<Value> {
-        let base = self.config.ml_sidecar_url.as_ref()?;
+    pub async fn try_sidecar_get_result(&self, path: &str) -> Result<Value, String> {
+        let Some(base) = self.config.ml_sidecar_url.as_ref() else {
+            return Err("ml_sidecar_unconfigured".into());
+        };
         let url = format!("{}{}", base.trim_end_matches('/'), path);
         let mut req = self.http.get(url).timeout(Duration::from_secs(3));
         if let Ok(sec) = std::env::var("WINGO_ML_SIDECAR_SECRET") {
@@ -235,15 +237,26 @@ impl AppState {
                 req = req.header("X-WinGo-Sidecar-Secret", trimmed);
             }
         }
-        let resp = req.send().await.ok()?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|_| "ml_sidecar_unreachable_or_timeout".to_string())?;
         if !resp.status().is_success() {
-            return None;
+            return Err(format!("ml_sidecar_http_{}", resp.status().as_u16()));
         }
-        resp.json::<Value>().await.ok()
+        resp.json::<Value>()
+            .await
+            .map_err(|_| "ml_sidecar_invalid_json".to_string())
     }
 
-    pub async fn try_sidecar_post(&self, path: &str, body: &Value) -> Option<Value> {
-        let base = self.config.ml_sidecar_url.as_ref()?;
+    pub async fn try_sidecar_get(&self, path: &str) -> Option<Value> {
+        self.try_sidecar_get_result(path).await.ok()
+    }
+
+    pub async fn try_sidecar_post_result(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let Some(base) = self.config.ml_sidecar_url.as_ref() else {
+            return Err("ml_sidecar_unconfigured".into());
+        };
         let url = format!("{}{}", base.trim_end_matches('/'), path);
         let mut req = self.http.post(url).timeout(Duration::from_secs(30)).json(body);
         if let Ok(sec) = std::env::var("WINGO_ML_SIDECAR_SECRET") {
@@ -252,14 +265,27 @@ impl AppState {
                 req = req.header("X-WinGo-Sidecar-Secret", trimmed);
             }
         }
-        let resp = req.send().await.ok()?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|_| "ml_sidecar_unreachable_or_timeout".to_string())?;
         if !resp.status().is_success() {
-            return None;
+            return Err(format!("ml_sidecar_http_{}", resp.status().as_u16()));
         }
-        resp.json::<Value>().await.ok()
+        resp.json::<Value>()
+            .await
+            .map_err(|_| "ml_sidecar_invalid_json".to_string())
+    }
+
+    pub async fn try_sidecar_post(&self, path: &str, body: &Value) -> Option<Value> {
+        self.try_sidecar_post_result(path, body).await.ok()
     }
 
     pub fn compute_rust_fallback_forecast(&self) -> Value {
+        self.compute_rust_fallback_forecast_with_reason(None)
+    }
+
+    pub fn compute_rust_fallback_forecast_with_reason(&self, degraded_reason: Option<&str>) -> Value {
         let recs = load_records(&self.config.db_path, None, Some(2000)).unwrap_or_default();
         let digits: Vec<u8> = recs.iter().map(|r| r.number).collect();
         let last_period = recs.last().map(|r| r.period.clone()).unwrap_or_default();
@@ -303,9 +329,19 @@ impl AppState {
             true,
         );
 
+        let generated_at = now_ist_string();
+        let reason = degraded_reason.unwrap_or("ml_sidecar_unavailable");
+        let regime_val = serde_json::to_value(&regime).unwrap_or(Value::Null);
+        let hedge_val = serde_json::to_value(&hedge).unwrap_or(Value::Null);
+        let regime_info = json!({
+            "regime": regime_val.get("active_regime").and_then(Value::as_str).unwrap_or("DIFFUSION"),
+            "p_momentum": regime_val.get("regime_probs").and_then(|p| p.get("momentum")).and_then(Value::as_f64).unwrap_or(0.33),
+            "p_alternation": regime_val.get("regime_probs").and_then(|p| p.get("alternation")).and_then(Value::as_f64).unwrap_or(0.33),
+            "p_diffusion": regime_val.get("regime_probs").and_then(|p| p.get("diffusion")).and_then(Value::as_f64).unwrap_or(0.34),
+        });
         let snap = json!({
             "engine": "rust_markov_hmm_fallback",
-            "generated_at_ist": now_ist_string(),
+            "generated_at_ist": generated_at,
             "timezone": IST_DISPLAY_LABEL,
             "last_settled_period": last_period,
             "next_1": {
@@ -321,8 +357,27 @@ impl AppState {
                 "effective_order": h1.effective_order,
             },
             "horizon": hor,
-            "regime": regime,
-            "hedging": hedge,
+            "predictions": hor,
+            "regime": regime_val,
+            "regime_info": regime_info,
+            "circuit_breaker": {
+                "is_tripped": false,
+                "reason": "CPU fallback active — Python CUDA sidecar unavailable",
+            },
+            "hedging": hedge_val,
+            "sniper_optimization": {
+                "status": "FALLBACK_STANDBY",
+                "recommended_stake": "0u (Fallback)",
+                "dual_leg_hedge": hedge_val,
+            },
+            "provenance": {
+                "source": "rust_cpu_fallback",
+                "engine": "rust_markov_hmm_fallback",
+                "cuda_available": false,
+                "degraded": true,
+                "degraded_reason": reason,
+                "generated_at_ist": generated_at,
+            },
         });
         *self.latest_forecast.write() = Some(snap.clone());
         self.metrics

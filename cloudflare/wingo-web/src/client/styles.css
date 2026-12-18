@@ -1,8 +1,42 @@
 :root {
 	color-scheme: light;
-	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+	font-optical-sizing: auto;
 	background: #f5f7fb;
 	color: #0f172a;
+	--wg-surface: #ffffff;
+	--wg-glass: rgba(255, 255, 255, 0.72);
+	--wg-border: rgba(15, 23, 42, 0.09);
+	--wg-border-highlight: rgba(255, 255, 255, 0.78);
+	--wg-accent: #0071e3;
+	--wg-accent-hover: #0066cc;
+	--wg-spring: linear(
+		0,
+		0.009,
+		0.035 2.1%,
+		0.141 4.4%,
+		0.723 12.9%,
+		0.938 16.7%,
+		1.017 19.6%,
+		1.041 22.8%,
+		1.031 27.6%,
+		1.008 35.1%,
+		0.998 44.3%,
+		1
+	);
+	--wg-spring-bounce: linear(
+		0,
+		0.012,
+		0.049 2.4%,
+		0.194 4.9%,
+		0.818 12.8%,
+		1.045 16.8%,
+		1.11 20.5%,
+		1.069 25.3%,
+		1.012 31.8%,
+		0.992 39.2%,
+		1
+	);
 }
 
 * {
@@ -11,80 +45,246 @@
 
 body {
 	margin: 0;
-	background: radial-gradient(circle at top right, rgba(0, 113, 227, 0.08), transparent 45%), #f5f7fb;
+	font-size: 1rem;
+	line-height: 1.5;
+	background:
+		radial-gradient(circle at 88% 8%, rgba(0, 113, 227, 0.1), transparent 44%),
+		radial-gradient(circle at 12% 18%, rgba(16, 185, 129, 0.06), transparent 40%),
+		#f5f7fb;
+	-webkit-font-smoothing: antialiased;
+}
+
+.wg-tabular {
+	font-variant-numeric: tabular-nums;
+}
+
+@keyframes wg-rise {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
 }
 
 .wg-shell {
 	max-width: 1120px;
 	margin: 0 auto;
-	padding: 24px 16px 48px;
+	padding: 18px 16px 56px;
 }
 
 .wg-header {
+	position: sticky;
+	top: 12px;
+	z-index: 20;
 	display: flex;
 	flex-wrap: wrap;
 	justify-content: space-between;
 	align-items: center;
 	gap: 14px;
-	background: rgba(255, 255, 255, 0.92);
-	border: 1px solid rgba(15, 23, 42, 0.08);
-	border-radius: 20px;
-	padding: 18px 22px;
-	box-shadow: 0 8px 28px rgba(15, 23, 42, 0.05);
+	background: var(--wg-glass);
+	backdrop-filter: blur(22px) saturate(180%);
+	-webkit-backdrop-filter: blur(22px) saturate(180%);
+	border: 1px solid var(--wg-border);
+	border-top-color: var(--wg-border-highlight);
+	border-radius: 22px;
+	padding: 16px 20px;
+	box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.wg-header-badges {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
 }
 
 .wg-badge {
-	display: inline-block;
+	display: inline-flex;
+	align-items: center;
 	padding: 4px 10px;
 	border-radius: 999px;
-	font-size: 11px;
+	font-size: 0.6875rem;
 	font-weight: 700;
 	letter-spacing: 0.04em;
+	line-height: 1.2;
 	text-transform: uppercase;
 	background: rgba(0, 113, 227, 0.12);
-	color: #0071e3;
+	color: #005bb5;
+}
+
+.wg-status-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: 0.6875rem;
+	font-weight: 700;
+	letter-spacing: 0.03em;
+	line-height: 1.2;
+	text-transform: uppercase;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+	border: 1px solid transparent;
+}
+
+.wg-status-live {
+	background: #065f46;
+	color: #ecfdf5;
+	border-color: #047857;
+}
+
+.wg-status-stale {
+	background: #92400e;
+	color: #fffbeb;
+	border-color: #b45309;
+}
+
+.wg-status-degraded {
+	background: #991b1b;
+	color: #fef2f2;
+	border-color: #b91c1c;
+}
+
+.wg-degraded-banner {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px;
+	padding: 12px 16px;
+	margin-bottom: 14px;
+	border-radius: 14px;
+	background: #fef2f2;
+	color: #7f1d1d;
+	border: 1px solid #fca5a5;
+	font-size: 0.875rem;
+	font-weight: 600;
+	line-height: 1.4;
 }
 
 .wg-title {
-	margin: 6px 0 2px;
-	font-size: 24px;
+	margin: 6px 0 3px;
+	font-size: 1.5rem;
 	font-weight: 800;
-	letter-spacing: -0.02em;
+	line-height: 1.15;
+	letter-spacing: -0.025em;
+	font-optical-sizing: auto;
 }
 
 .wg-sub {
 	margin: 0;
-	font-size: 13px;
+	font-size: 0.8125rem;
+	line-height: 1.45;
 	color: #475569;
 }
 
 .wg-nav {
-	display: flex;
-	gap: 8px;
+	display: inline-flex;
+	gap: 4px;
 	flex-wrap: wrap;
+	padding: 5px;
+	border-radius: 15px;
+	background: rgba(15, 23, 42, 0.06);
+	border: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.wg-nav .wg-btn {
+	border: 0;
+	background: transparent;
+	border-radius: 10px;
+	padding: 7px 12px;
+	box-shadow: none;
+}
+
+.wg-nav .wg-btn:hover {
+	background: rgba(255, 255, 255, 0.6);
+}
+
+.wg-nav .wg-btn-primary {
+	background: var(--wg-accent);
+	color: #ffffff;
+	box-shadow: 0 2px 8px rgba(0, 113, 227, 0.28);
+}
+
+.wg-nav .wg-btn-primary:hover {
+	background: var(--wg-accent-hover);
+}
+
+.wg-subnav {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+	margin-top: 12px;
+	padding: 4px;
+	border-radius: 13px;
+	background: #f1f5f9;
+	border: 1px solid rgba(15, 23, 42, 0.05);
+}
+
+.wg-subnav .wg-btn {
+	border: 0;
+	background: transparent;
+	border-radius: 9px;
+	padding: 6px 11px;
+	font-size: 0.78125rem;
+	color: #334155;
+	box-shadow: none;
+}
+
+.wg-subnav .wg-btn-primary {
+	background: #ffffff;
+	color: #0f172a;
+	box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
 }
 
 .wg-btn {
 	border: 1px solid rgba(15, 23, 42, 0.14);
-	background: #ffffff;
+	background: var(--wg-surface);
 	color: #0f172a;
 	border-radius: 12px;
 	padding: 8px 14px;
 	font-weight: 600;
-	font-size: 13px;
+	font-size: 0.8125rem;
+	line-height: 1.2;
 	cursor: pointer;
+	box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+	transition:
+		transform 320ms var(--wg-spring),
+		background-color 180ms ease,
+		box-shadow 180ms ease,
+		opacity 180ms ease;
+}
+
+.wg-btn:hover:not(:disabled) {
+	box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08);
+}
+
+.wg-btn:active:not(:disabled) {
+	transform: scale(0.97);
+}
+
+.wg-btn:disabled {
+	opacity: 0.52;
+	cursor: not-allowed;
 }
 
 .wg-btn:focus-visible,
 .wg-input:focus-visible {
-	outline: 2px solid #0071e3;
+	outline: 2px solid var(--wg-accent);
 	outline-offset: 2px;
 }
 
 .wg-btn-primary {
-	background: #0071e3;
-	border-color: #0071e3;
+	background: var(--wg-accent);
+	border-color: var(--wg-accent);
 	color: #ffffff;
+}
+
+.wg-btn-primary:hover:not(:disabled) {
+	background: var(--wg-accent-hover);
 }
 
 .wg-grid {
@@ -95,25 +295,31 @@ body {
 }
 
 .wg-card {
-	background: #ffffff;
-	border: 1px solid rgba(15, 23, 42, 0.08);
+	background: var(--wg-surface);
+	border: 1px solid var(--wg-border);
 	border-radius: 18px;
 	padding: 18px;
 	box-shadow: 0 4px 18px rgba(15, 23, 42, 0.04);
+	animation: wg-rise 380ms var(--wg-spring) both;
 }
 
 .wg-kicker {
-	font-size: 11px;
+	font-size: 0.6875rem;
 	font-weight: 700;
+	line-height: 1.3;
 	text-transform: uppercase;
 	color: #475569;
-	letter-spacing: 0.05em;
+	letter-spacing: 0.055em;
 }
 
 .wg-metric {
 	margin-top: 6px;
-	font-size: 28px;
+	font-size: 1.75rem;
 	font-weight: 800;
+	line-height: 1.15;
+	letter-spacing: -0.025em;
+	font-variant-numeric: tabular-nums;
+	font-optical-sizing: auto;
 }
 
 .wg-beads {
@@ -132,19 +338,30 @@ body {
 	justify-content: center;
 	font-weight: 800;
 	color: #ffffff;
-	font-size: 15px;
+	font-size: 0.9375rem;
+	font-variant-numeric: tabular-nums;
+	box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+	transition: transform 340ms var(--wg-spring-bounce);
+}
+
+.wg-bead:hover {
+	transform: translateY(-2px) scale(1.06);
+}
+
+.wg-bead:active {
+	transform: scale(0.94);
 }
 
 .wg-red {
-	background: #ef4444;
+	background: #dc2626;
 }
 
 .wg-green {
-	background: #10b981;
+	background: #059669;
 }
 
 .wg-violet {
-	background: linear-gradient(135deg, #7c3aed 0%, #ef4444 100%);
+	background: linear-gradient(135deg, #7c3aed 0%, #dc2626 100%);
 }
 
 .wg-chips {
@@ -157,8 +374,9 @@ body {
 .wg-chip-hit {
 	padding: 5px 10px;
 	border-radius: 999px;
-	font-size: 12px;
+	font-size: 0.75rem;
 	font-weight: 700;
+	font-variant-numeric: tabular-nums;
 	background: rgba(16, 185, 129, 0.14);
 	color: #065f46;
 }
@@ -166,8 +384,9 @@ body {
 .wg-chip-miss {
 	padding: 5px 10px;
 	border-radius: 999px;
-	font-size: 12px;
+	font-size: 0.75rem;
 	font-weight: 700;
+	font-variant-numeric: tabular-nums;
 	background: rgba(239, 68, 68, 0.12);
 	color: #991b1b;
 }
@@ -179,7 +398,7 @@ body {
 	border: 1px solid #cbd5e1;
 	margin-top: 6px;
 	margin-bottom: 10px;
-	font-size: 14px;
+	font-size: 0.875rem;
 }
 
 .wg-watchlist-row {
@@ -196,18 +415,20 @@ body {
 
 @media (max-width: 640px) {
 	.wg-shell {
-		padding: 14px 10px 32px;
+		padding: 12px 10px 36px;
 	}
 	.wg-header {
-		padding: 14px;
+		top: 8px;
+		padding: 12px 14px;
+		border-radius: 18px;
 	}
 	.wg-title {
-		font-size: 20px;
+		font-size: 1.25rem;
 	}
 	.wg-bead {
 		width: 32px;
 		height: 32px;
-		font-size: 13px;
+		font-size: 0.8125rem;
 	}
 }
 
@@ -215,8 +436,11 @@ body {
 	*,
 	*::before,
 	*::after {
-		animation-duration: 0.01ms !important;
-		transition-duration: 0.01ms !important;
+		animation-name: none !important;
+		animation-duration: 180ms !important;
+		transform: none !important;
+		transition-property: opacity !important;
+		transition-duration: 180ms !important;
 	}
 }
 
@@ -228,10 +452,11 @@ body {
 .wg-progress-head {
 	display: flex;
 	justify-content: space-between;
-	font-size: 11px;
+	font-size: 0.6875rem;
 	font-weight: 700;
 	color: #475569;
 	margin-bottom: 4px;
+	font-variant-numeric: tabular-nums;
 }
 
 .wg-progress-track {
@@ -246,12 +471,12 @@ body {
 	height: 100%;
 	border-radius: 999px;
 	background: linear-gradient(90deg, #0071e3 0%, #10b981 100%);
-	transition: width 260ms ease;
+	transition: width 460ms var(--wg-spring);
 }
 
 .wg-details {
 	margin-top: 10px;
-	font-size: 13px;
+	font-size: 0.8125rem;
 	color: #334155;
 }
 
@@ -266,7 +491,8 @@ body {
 	border-radius: 10px;
 	background: #0f172a;
 	color: #e2e8f0;
-	font-size: 12px;
+	font-size: 0.75rem;
+	line-height: 1.45;
 	overflow-x: auto;
 	max-height: 260px;
 }
@@ -274,7 +500,7 @@ body {
 .wg-table {
 	width: 100%;
 	border-collapse: collapse;
-	font-size: 13px;
+	font-size: 0.8125rem;
 }
 
 .wg-table th,
@@ -282,13 +508,7 @@ body {
 	text-align: left;
 	padding: 6px 8px;
 	border-bottom: 1px solid #e2e8f0;
-}
-
-.wg-subnav {
-	display: flex;
-	gap: 8px;
-	flex-wrap: wrap;
-	margin-top: 12px;
+	font-variant-numeric: tabular-nums;
 }
 
 .wg-btn-row {
@@ -308,5 +528,6 @@ body {
 	grid-template-columns: 42px 1fr 84px;
 	align-items: center;
 	gap: 10px;
-	font-size: 13px;
+	font-size: 0.8125rem;
+	font-variant-numeric: tabular-nums;
 }

@@ -40,9 +40,7 @@ export default defineConfig({
 				namespace: "1002",
 				simple: { limit: 10, period: 60 },
 			}),
-			OWNER_EMAILS: bindings.text(
-				"raghvendrajaiswal1234@gmail.com,raghvendrajaiswal1429@gmail.com",
-			),
+			OWNER_EMAILS: bindings.secret(),
 			OPERATOR_EMAILS: bindings.text(""),
 			EDGE_HMAC_SECRET: bindings.secret(),
 			SESSION_COOKIE_SECRET: bindings.secret(),

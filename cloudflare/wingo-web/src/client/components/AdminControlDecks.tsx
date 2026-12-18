@@ -111,7 +111,26 @@ export default function AdminControlDecks({ section, roleLabel }: AdminControlDe
 			setLastActionJson(parsed);
 			if (res.ok) {
 				setBusyPct(100);
-				setStatusMsg(`${label} completed.`);
+				const obj =
+					typeof parsed === "object" && parsed !== null
+						? (parsed as {
+								degraded?: boolean;
+								applied?: boolean;
+								ok?: boolean;
+								degraded_reason?: string;
+								applied_scope?: string;
+							})
+						: null;
+				if (obj && (obj.degraded === true || obj.applied === false || obj.ok === false)) {
+					const reason = obj.degraded_reason || "origin reported degraded state";
+					const scopeNote =
+						obj.applied_scope === "in_memory_only" || obj.applied === false
+							? " (local flag only)"
+							: "";
+					setStatusMsg(`${label} degraded: ${reason}${scopeNote}`);
+				} else {
+					setStatusMsg(`${label} completed.`);
+				}
 				await loadPrivilegedState();
 				window.setTimeout(() => setBusyPct(null), 500);
 			} else {
@@ -139,8 +158,41 @@ export default function AdminControlDecks({ section, roleLabel }: AdminControlDe
 	const reg = normalizedFc.regimeInfo;
 	const cb = normalizedFc.circuitBreaker;
 
+	const lastActionObj =
+		typeof lastActionJson === "object" && lastActionJson !== null
+			? (lastActionJson as {
+					degraded?: boolean;
+					applied?: boolean;
+					ok?: boolean;
+					degraded_reason?: string;
+				})
+			: null;
+	const degradedReasons: string[] = [];
+	if (normalizedFc.provenance?.degraded) {
+		degradedReasons.push(
+			`Forecast fallback (${normalizedFc.provenance.source}): ${normalizedFc.provenance.degradedReason || "CUDA sidecar unavailable"}`,
+		);
+	}
+	if (overview !== null && !overview.trainer) {
+		degradedReasons.push("Trainer telemetry missing from origin overview payload.");
+	}
+	if (
+		lastActionObj &&
+		(lastActionObj.degraded === true || lastActionObj.applied === false || lastActionObj.ok === false)
+	) {
+		degradedReasons.push(
+			`Last action degraded: ${lastActionObj.degraded_reason || "not persisted/dispatched"}`,
+		);
+	}
+
 	return (
 		<div style={{ marginTop: 18 }}>
+			{degradedReasons.length > 0 && (
+				<div className="wg-degraded-banner" role="alert">
+					<span className="wg-status-pill wg-status-degraded">Degraded Mode</span>
+					<span>{degradedReasons.join(" · ")}</span>
+				</div>
+			)}
 			{busyPct !== null && (
 				<div className="wg-card" style={{ marginBottom: 14 }}>
 					<GoalProgressBar valuePct={busyPct} anchorPct={28} label="Operator Command Execution" />

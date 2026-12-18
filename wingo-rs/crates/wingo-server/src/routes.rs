@@ -397,24 +397,48 @@ async fn api_statistical(
     })))
 }
 
+fn attach_provenance(mut val: Value, source: &str, engine: &str, cuda_available: bool, degraded: bool, reason: Option<&str>) -> Value {
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("provenance").or_insert_with(|| {
+            json!({
+                "source": source,
+                "engine": engine,
+                "cuda_available": cuda_available,
+                "degraded": degraded,
+                "degraded_reason": reason,
+                "generated_at_ist": now_ist_string(),
+            })
+        });
+    }
+    val
+}
+
 async fn api_model_families(
     State(state): State<Arc<AppState>>,
     peer: Option<Extension<PeerIp>>,
     headers: HeaderMap,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/models/families", "Viewer")?;
-    if let Some(sidecar) = state.try_sidecar_get("/models/families").await {
-        return Ok(Json(sidecar));
+    match state.try_sidecar_get_result("/models/families").await {
+        Ok(sidecar) => Ok(Json(attach_provenance(sidecar, "ml_sidecar", "python_model_catalog", true, false, None))),
+        Err(reason) => Ok(Json(json!({
+            "count": 3,
+            "fast_core_families": ["markov_multi_param", "regime_hmm", "ppm_suffix_tree"],
+            "families": [
+                {"family_id": "markov_multi_param", "display_name": "Multi-Param Markov Chain", "category": "markov"},
+                {"family_id": "regime_hmm", "display_name": "Hidden Markov Regime Model", "category": "hmm"},
+                {"family_id": "ppm_suffix_tree", "display_name": "PPM Variable-Order Suffix Tree", "category": "markov"},
+            ],
+            "provenance": {
+                "source": "rust_cpu_fallback",
+                "engine": "rust_core_catalog",
+                "cuda_available": false,
+                "degraded": true,
+                "degraded_reason": reason,
+                "generated_at_ist": now_ist_string(),
+            }
+        }))),
     }
-    Ok(Json(json!({
-        "count": 3,
-        "fast_core_families": ["markov_multi_param", "regime_hmm", "ppm_suffix_tree"],
-        "families": [
-            {"family_id": "markov_multi_param", "display_name": "Multi-Param Markov Chain", "category": "markov"},
-            {"family_id": "regime_hmm", "display_name": "Hidden Markov Regime Model", "category": "hmm"},
-            {"family_id": "ppm_suffix_tree", "display_name": "PPM Variable-Order Suffix Tree", "category": "markov"},
-        ]
-    })))
 }
 
 #[derive(Deserialize)]
@@ -441,21 +465,35 @@ async fn api_benchmark(
     Json(body): Json<Value>,
 ) -> ApiResp {
     let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/models/benchmark", "Operator")?;
-    if let Some(sidecar) = state.try_sidecar_post("/models/benchmark", &body).await {
-        return Ok(Json(sidecar));
+    match state.try_sidecar_post_result("/models/benchmark", &body).await {
+        Ok(sidecar) => Ok(Json(attach_provenance(sidecar, "ml_sidecar", "python_benchmark", true, false, None))),
+        Err(reason) => {
+            let recs = load_records(&state.config.db_path, None, None).unwrap_or_default();
+            let sc = audit_records(&recs);
+            let _ = state.rbac.log_audit_event(AuditEvent {
+                actor: &actor.username,
+                role: &actor.role,
+                action: "run_benchmark",
+                resource: "/api/v1/models/benchmark",
+                status: "completed_rust_fallback",
+                correlation_id: None,
+                details: None,
+            });
+            Ok(Json(json!({
+                "status": "completed",
+                "engine": "rust_markov_audit",
+                "scorecard": sc,
+                "provenance": {
+                    "source": "rust_cpu_fallback",
+                    "engine": "rust_markov_audit",
+                    "cuda_available": false,
+                    "degraded": true,
+                    "degraded_reason": reason,
+                    "generated_at_ist": now_ist_string(),
+                }
+            })))
+        }
     }
-    let recs = load_records(&state.config.db_path, None, None).unwrap_or_default();
-    let sc = audit_records(&recs);
-    let _ = state.rbac.log_audit_event(AuditEvent {
-        actor: &actor.username,
-        role: &actor.role,
-        action: "run_benchmark",
-        resource: "/api/v1/models/benchmark",
-        status: "completed_rust_fallback",
-        correlation_id: None,
-        details: None,
-    });
-    Ok(Json(json!({"status": "completed", "engine": "rust_markov_audit", "scorecard": sc})))
 }
 
 async fn api_gpu_status(
@@ -464,13 +502,28 @@ async fn api_gpu_status(
     headers: HeaderMap,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/gpu/status", "Viewer")?;
-    if let Some(sidecar) = state.try_sidecar_get("/gpu/status").await {
-        return Ok(Json(sidecar));
+    match state.try_sidecar_get_result("/gpu/status").await {
+        Ok(sidecar) => {
+            let cuda = sidecar
+                .get("hardware")
+                .and_then(|h| h.get("cuda_available"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(Json(attach_provenance(sidecar, "ml_sidecar", "python_gpu_manager", cuda, false, None)))
+        }
+        Err(reason) => Ok(Json(json!({
+            "hardware": {"cuda_available": false, "device_name": "Rust CPU Engine", "vram_gb": 0.0},
+            "jobs": [],
+            "provenance": {
+                "source": "rust_cpu_fallback",
+                "engine": "rust_cpu_engine",
+                "cuda_available": false,
+                "degraded": true,
+                "degraded_reason": reason,
+                "generated_at_ist": now_ist_string(),
+            }
+        }))),
     }
-    Ok(Json(json!({
-        "hardware": {"cuda_available": false, "device_name": "Rust CPU Engine", "vram_gb": 0.0},
-        "jobs": []
-    })))
 }
 
 #[derive(Deserialize)]
@@ -751,12 +804,13 @@ async fn api_forecast_live(
     headers: HeaderMap,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/forecast/live", "Viewer")?;
-    if let Some(sidecar) = state.try_sidecar_get("/forecast/live").await
-        && sidecar.get("next_1").is_some()
-    {
-        return Ok(Json(sidecar));
+    match state.try_sidecar_get_result("/forecast/live").await {
+        Ok(sidecar) if sidecar.get("next_1").is_some() || sidecar.get("forecast").is_some() => {
+            Ok(Json(attach_provenance(sidecar, "ml_sidecar_gpu", "python_live_trainer", true, false, None)))
+        }
+        Ok(_) => Ok(Json(state.compute_rust_fallback_forecast_with_reason(Some("ml_sidecar_empty_forecast")))),
+        Err(reason) => Ok(Json(state.compute_rust_fallback_forecast_with_reason(Some(&reason)))),
     }
-    Ok(Json(state.compute_rust_fallback_forecast()))
 }
 
 async fn api_live_training_status(
@@ -766,7 +820,11 @@ async fn api_live_training_status(
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "GET", "/api/v1/training/live/status", "Viewer")?;
     Ok(Json(json!({
-        "trainer": {"running": state.trainer_running.load(Ordering::Relaxed)},
+        "trainer": {
+            "running": state.trainer_running.load(Ordering::Relaxed),
+            "control_scope": "in_memory_only",
+        },
+        "degraded": state.config.ml_sidecar_url.is_none(),
         "timezone": IST_DISPLAY_LABEL,
     })))
 }
@@ -778,16 +836,28 @@ async fn api_live_training_start(
 ) -> ApiResp {
     let actor = check_auth(&state, &headers, peer, "POST", "/api/v1/training/live/start", "Operator")?;
     state.trainer_running.store(true, Ordering::Relaxed);
+    let reason = if state.config.ml_sidecar_url.is_some() {
+        "sidecar_continuous_loop_not_supported"
+    } else {
+        "ml_sidecar_unconfigured"
+    };
     let _ = state.rbac.log_audit_event(AuditEvent {
         actor: &actor.username,
         role: &actor.role,
         action: "live_training_start",
         resource: "/api/v1/training/live/start",
-        status: "ok",
+        status: "local_flag_only",
         correlation_id: None,
         details: None,
     });
-    Ok(Json(json!({"started": true, "timezone": IST_DISPLAY_LABEL})))
+    Ok(Json(json!({
+        "started": false,
+        "applied": false,
+        "local_flag_updated": true,
+        "degraded": true,
+        "degraded_reason": reason,
+        "timezone": IST_DISPLAY_LABEL,
+    })))
 }
 
 async fn api_live_training_stop(
@@ -797,7 +867,19 @@ async fn api_live_training_stop(
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "POST", "/api/v1/training/live/stop", "Operator")?;
     state.trainer_running.store(false, Ordering::Relaxed);
-    Ok(Json(json!({"stopped": true, "timezone": IST_DISPLAY_LABEL})))
+    let reason = if state.config.ml_sidecar_url.is_some() {
+        "sidecar_continuous_loop_not_supported"
+    } else {
+        "ml_sidecar_unconfigured"
+    };
+    Ok(Json(json!({
+        "stopped": false,
+        "applied": false,
+        "local_flag_updated": true,
+        "degraded": true,
+        "degraded_reason": reason,
+        "timezone": IST_DISPLAY_LABEL,
+    })))
 }
 
 async fn api_live_training_trigger(
@@ -808,10 +890,10 @@ async fn api_live_training_trigger(
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "POST", "/api/v1/training/live/trigger", "Operator")?;
     let payload = body.map(|b| b.0).unwrap_or_else(|| json!({}));
-    if let Some(sidecar) = state.try_sidecar_post("/forecast/trigger", &payload).await {
-        return Ok(Json(sidecar));
+    match state.try_sidecar_post_result("/forecast/trigger", &payload).await {
+        Ok(sidecar) => Ok(Json(attach_provenance(sidecar, "ml_sidecar_gpu", "python_live_trainer", true, false, None))),
+        Err(reason) => Ok(Json(state.compute_rust_fallback_forecast_with_reason(Some(&reason)))),
     }
-    Ok(Json(state.compute_rust_fallback_forecast()))
 }
 
 async fn api_system_status(
@@ -846,6 +928,10 @@ fn telegram_status_json(state: &AppState) -> Value {
         "channel_title": cfg.channel_title,
         "bot_handle": "@MyWinGoSniperBot",
         "timezone": IST_DISPLAY_LABEL,
+        "persisted": false,
+        "applied_scope": "in_memory_only",
+        "degraded": true,
+        "degraded_reason": "rust_server_in_memory_telegram_state",
     })
 }
 
@@ -905,7 +991,13 @@ async fn api_telegram_test(
     headers: HeaderMap,
 ) -> ApiResp {
     check_auth(&state, &headers, peer, "POST", "/api/v1/telegram/test", "Operator")?;
-    Ok(Json(json!({"ok": true, "message": "Test check acknowledged"})))
+    Ok(Json(json!({
+        "ok": false,
+        "dispatched": false,
+        "degraded": true,
+        "degraded_reason": "rust_server_no_telegram_sender",
+        "message": "Rust server does not dispatch live Telegram test messages directly; use Python origin or @MyWinGoSniperBot.",
+    })))
 }
 
 #[derive(Deserialize)]
