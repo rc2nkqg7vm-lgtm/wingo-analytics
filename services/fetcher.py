@@ -1203,7 +1203,7 @@ class WinGoDataFetcher:
             return None
         try:
             with scoped_connection(self.db_path, read_only=True, timeout=2.0) as conn:
-                row = conn.execute(
+                rows = conn.execute(
                     """
                     SELECT source_type, channel_id, imported_at
                     FROM import_batches
@@ -1211,7 +1211,8 @@ class WinGoDataFetcher:
                     ORDER BY imported_at DESC
                     LIMIT 1
                     """
-                ).fetchone()
+                ).fetchall()
+                row = rows[0] if rows else None
             if not row or row[2] is None:
                 return None
             # imported_at is persisted using Python local naive datetime or UTC; check delta against both safely

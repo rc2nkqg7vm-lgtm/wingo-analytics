@@ -47,9 +47,10 @@ def render_dataset_management(
         if resolved.exists():
             try:
                 with scoped_connection(db_path, read_only=True) as rconn:
-                    has_tbl = rconn.execute(
+                    tbl_rows = rconn.execute(
                         "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'record_revisions'"
-                    ).fetchone()
+                    ).fetchall()
+                    has_tbl = tbl_rows[0] if tbl_rows else None
                     if has_tbl and int(has_tbl[0]) > 0:
                         needs_init = False
                         total = get_record_count(rconn)

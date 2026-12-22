@@ -80,10 +80,11 @@ class RBACManager:
             return None
         thash = hash_api_token(token.strip())
         with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 "SELECT username, role FROM users_rbac WHERE api_token_hash = ? AND enabled = TRUE",
                 [thash],
-            ).fetchone()
+            ).fetchall()
+            row = rows[0] if rows else None
         if not row:
             return None
         return {"username": str(row[0]), "role": str(row[1])}
@@ -92,10 +93,11 @@ class RBACManager:
         if not self.db_path.exists():
             return None
         with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 "SELECT username, role, password_hash FROM users_rbac WHERE username = ? AND enabled = TRUE",
                 [username.strip()],
-            ).fetchone()
+            ).fetchall()
+            row = rows[0] if rows else None
         if not row:
             return None
         if verify_password(password, str(row[2])):

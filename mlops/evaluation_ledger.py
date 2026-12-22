@@ -108,9 +108,10 @@ class EvaluationLedger:
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, int(limit)))
         with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
-            tbl = conn.execute(
+            tbl_rows = conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'evaluation_ledger'"
-            ).fetchone()
+            ).fetchall()
+            tbl = tbl_rows[0] if tbl_rows else None
             if not tbl or int(tbl[0]) == 0:
                 return pd.DataFrame()
             return conn.execute(

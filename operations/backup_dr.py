@@ -78,7 +78,8 @@ class BackupDRManager:
             checkpoint_db(self.db_path)
             with scoped_connection(self.db_path, read_only=True, timeout=8.0) as conn:
                 try:
-                    row = conn.execute("SELECT COUNT(*) FROM records").fetchone()
+                    cnt_rows = conn.execute("SELECT COUNT(*) FROM records").fetchall()
+                    row = cnt_rows[0] if cnt_rows else None
                     records_count = int(row[0]) if row else 0
                 except Exception:
                     records_count = 0
@@ -237,7 +238,8 @@ class BackupDRManager:
                     ).fetchall()
                 ]
                 if "records" in tables_found:
-                    r = conn.execute("SELECT COUNT(*) FROM records").fetchone()
+                    r_rows = conn.execute("SELECT COUNT(*) FROM records").fetchall()
+                    r = r_rows[0] if r_rows else None
                     restored_count = int(r[0]) if r else 0
             finally:
                 conn.close()
@@ -323,9 +325,10 @@ class BackupDRManager:
         if self.db_path.exists():
             try:
                 with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
-                    row = conn.execute(
+                    tbl_rows = conn.execute(
                         "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'backup_history'"
-                    ).fetchone()
+                    ).fetchall()
+                    row = tbl_rows[0] if tbl_rows else None
                     if row and int(row[0]) > 0:
                         df = conn.execute(
                             """

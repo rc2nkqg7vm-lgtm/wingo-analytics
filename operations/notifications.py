@@ -159,7 +159,8 @@ class NotificationManager:
         if not self.db_path.exists():
             return False
         with scoped_connection(self.db_path, read_only=False, timeout=5.0) as conn:
-            row = conn.execute("SELECT alert_id FROM alert_history WHERE alert_id = ?", [alert_id]).fetchone()
+            rows = conn.execute("SELECT alert_id FROM alert_history WHERE alert_id = ?", [alert_id]).fetchall()
+            row = rows[0] if rows else None
             if not row:
                 return False
             conn.execute(

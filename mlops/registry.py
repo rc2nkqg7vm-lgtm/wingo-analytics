@@ -93,9 +93,10 @@ class ModelRegistry:
         if not self.db_path.exists():
             return None
         with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
-            tbl = conn.execute(
+            tbl_rows = conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'model_registry'"
-            ).fetchone()
+            ).fetchall()
+            tbl = tbl_rows[0] if tbl_rows else None
             if not tbl or int(tbl[0]) == 0:
                 return None
             df = conn.execute("SELECT * FROM model_registry WHERE model_id = ?", [model_id]).fetchdf()
@@ -120,9 +121,10 @@ class ModelRegistry:
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, int(limit)))
         with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
-            tbl = conn.execute(
+            tbl_rows = conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'model_registry'"
-            ).fetchone()
+            ).fetchall()
+            tbl = tbl_rows[0] if tbl_rows else None
             if not tbl or int(tbl[0]) == 0:
                 return []
             df = conn.execute(
@@ -177,9 +179,10 @@ class ModelRegistry:
         if not self.db_path.exists():
             return None
         with scoped_connection(self.db_path, read_only=True, timeout=5.0) as conn:
-            tbl = conn.execute(
+            tbl_rows = conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'model_registry'"
-            ).fetchone()
+            ).fetchall()
+            tbl = tbl_rows[0] if tbl_rows else None
             if not tbl or int(tbl[0]) == 0:
                 return None
             if family:

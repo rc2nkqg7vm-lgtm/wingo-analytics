@@ -85,9 +85,10 @@ class ParameterManager:
         sig = self._compute_db_sig()
         try:
             with scoped_connection(self.db_path, read_only=True, timeout=3.0) as conn:
-                row = conn.execute(
+                tbl_rows = conn.execute(
                     "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'parameter_history'"
-                ).fetchone()
+                ).fetchall()
+                row = tbl_rows[0] if tbl_rows else None
                 if not row or int(row[0]) == 0:
                     return
                 df = conn.execute(
