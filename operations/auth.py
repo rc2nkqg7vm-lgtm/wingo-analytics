@@ -296,9 +296,10 @@ def evaluate_studio_request_access(
     has_proxy_hdr = any(bool(norm.get(h)) for h in proxy_headers)
     remote_host = bool(raw_host) and raw_host not in {"127.0.0.1", "localhost", "::1"}
     remote_peer = client_host is not None and str(client_host).strip().lower() not in {"127.0.0.1", "localhost", "::1"}
-    hardened_env = os.environ.get("WINGO_PUBLIC_HARDENED", "0") == "1"
+    # WINGO_PUBLIC_HARDENED governs FastAPI tunnel auth, not local loopback Streamlit;
+    # Studio Access is enforced whenever WINGO_REQUIRE_CF_ACCESS=1, proxy headers are present, or Host/peer is non-loopback.
     enforced = (
-        (os.environ.get("WINGO_REQUIRE_CF_ACCESS", "0") == "1" or hardened_env)
+        (os.environ.get("WINGO_REQUIRE_CF_ACCESS", "0") == "1")
         if require_access is None
         else bool(require_access)
     )
