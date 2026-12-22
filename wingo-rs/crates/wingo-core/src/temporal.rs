@@ -33,7 +33,7 @@ pub fn daily_max_draws(series_code: &str) -> Option<u32> {
 
 pub fn parse_yaarwin_period(period: &str) -> Option<YaarWinPeriod> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^(\d{8})(1000[1235])(\d{4})$").expect("valid regex"));
+    let re = RE.get_or_init(|| Regex::new(r"^([0-9]{8})(1000[1235])([0-9]{4})$").expect("valid regex"));
     let trimmed = period.trim();
     let caps = re.captures(trimmed)?;
     let date_part = caps.get(1)?.as_str();
@@ -88,7 +88,7 @@ pub fn yaarwin_period_distance(prev: &str, curr: &str) -> Option<i64> {
 
 pub fn parse_period_id(period: &str) -> (String, Option<String>, Option<i64>) {
     static PREFIXED_RE: OnceLock<Regex> = OnceLock::new();
-    let re = PREFIXED_RE.get_or_init(|| Regex::new(r"^(.*-)(\d+)$").expect("valid regex"));
+    let re = PREFIXED_RE.get_or_init(|| Regex::new(r"^(.*-)([0-9]+)$").expect("valid regex"));
     let text = period.trim();
     if text.is_empty() {
         return (String::new(), None, None);

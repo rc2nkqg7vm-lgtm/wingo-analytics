@@ -1,12 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { getApps, initializeApp } from "firebase/app";
-import {
-	GoogleAuthProvider,
-	getAuth,
-	signInWithEmailAndPassword,
-	signInWithPopup,
-	signOut,
-} from "firebase/auth";
+import { CountdownRing } from "./components/CountdownRing.tsx";
 import { GoalProgressBar } from "./components/GoalProgressBar.tsx";
 import { LiveCommandHome, type PublicLivePayload, type SessionState } from "./components/LiveCommandHome.tsx";
 import { StatisticalResearch } from "./components/StatisticalResearch.tsx";
@@ -73,17 +66,21 @@ declare global {
 	}
 }
 
-function getFirebaseClient() {
+async function loadFirebaseAuth() {
 	const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
 	const authDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN;
 	const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
 	if (!apiKey || !authDomain || !projectId) {
 		return null;
 	}
+	const [{ getApps, initializeApp }, authMod] = await Promise.all([
+		import("firebase/app"),
+		import("firebase/auth"),
+	]);
 	const app = getApps().length
 		? getApps()[0]
 		: initializeApp({ apiKey, authDomain, projectId });
-	return getAuth(app);
+	return { auth: authMod.getAuth(app), authMod };
 }
 
 export function App() {
@@ -202,19 +199,40 @@ export function App() {
 	}
 
 	useEffect(() => {
-		void refreshLive();
+		const hasBootstrap = Boolean(document.getElementById("wingo-bootstrap")?.textContent);
+		if (!hasBootstrap) {
+			void refreshLive();
+		}
 		void refreshAuth();
-		const pollId = window.setInterval(() => void refreshLive(), 3000);
+		const pollId = window.setInterval(() => {
+			if (document.visibilityState === "visible") {
+				void refreshLive();
+			}
+		}, 3000);
+		const onVis = () => {
+			if (document.visibilityState === "visible") {
+				void refreshLive();
+			}
+		};
+		document.addEventListener("visibilitychange", onVis);
 		const tickId = window.setInterval(() => {
 			setLive((prev) => {
 				const cur = prev.clock?.countdown_s;
-				if (typeof cur !== "number" || cur <= 1) return prev;
-				return { ...prev, clock: { ...prev.clock, countdown_s: cur - 1 } };
+				if (typeof cur !== "number" || cur <= 0) return prev;
+				return {
+					...prev,
+					clock: {
+						...prev.clock,
+						countdown_s: cur - 1,
+						phase: cur - 1 <= 0 ? "SETTLING" : cur - 1 <= 6 ? "LOCKING" : prev.clock?.phase || "OPEN",
+					},
+				};
 			});
 		}, 1000);
 		return () => {
 			window.clearInterval(pollId);
 			window.clearInterval(tickId);
+			document.removeEventListener("visibilitychange", onVis);
 		};
 	}, []);
 
@@ -259,8 +277,8 @@ export function App() {
 	}
 
 	async function handleGoogleLogin() {
-		const auth = getFirebaseClient();
-		if (!auth) {
+		const loaded = await loadFirebaseAuth();
+		if (!loaded) {
 			setAuthNotice("Firebase Web SDK config is not set in this environment.");
 			return;
 		}
@@ -270,7 +288,10 @@ export function App() {
 		}
 		setAuthProgressPct(10);
 		try {
-			const cred = await signInWithPopup(auth, new GoogleAuthProvider());
+			const cred = await loaded.authMod.signInWithPopup(
+				loaded.auth,
+				new loaded.authMod.GoogleAuthProvider(),
+			);
 			setAuthProgressPct(35);
 			const tok = await cred.user.getIdToken();
 			await exchangeIdToken(tok);
@@ -283,8 +304,8 @@ export function App() {
 
 	async function handleEmailLogin(e: React.FormEvent) {
 		e.preventDefault();
-		const auth = getFirebaseClient();
-		if (!auth) {
+		const loaded = await loadFirebaseAuth();
+		if (!loaded) {
 			setAuthNotice("Firebase Web SDK config is not set in this environment.");
 			return;
 		}
@@ -294,7 +315,7 @@ export function App() {
 		}
 		setAuthProgressPct(10);
 		try {
-			const cred = await signInWithEmailAndPassword(auth, email, password);
+			const cred = await loaded.authMod.signInWithEmailAndPassword(loaded.auth, email, password);
 			setAuthProgressPct(35);
 			const tok = await cred.user.getIdToken();
 			await exchangeIdToken(tok);
@@ -306,9 +327,17 @@ export function App() {
 	}
 
 	async function handleLogout() {
-		const auth = getFirebaseClient();
-		if (auth) await signOut(auth);
-		await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+		try {
+			const loaded = await loadFirebaseAuth();
+			if (loaded) await loaded.authMod.signOut(loaded.auth);
+		} catch {
+			// continue clearing server session cookie even if Firebase SDK signOut fails
+		}
+		try {
+			await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+		} catch {
+			// best effort logout
+		}
 		setSession({ authenticated: false, role: "viewer", isAdmin: false, isPrivileged: false });
 		setWatchlist([]);
 		setRawWatchlistInput("");
@@ -396,23 +425,31 @@ export function App() {
 	return (
 		<main className="wg-shell">
 			<header className="wg-header">
-				<div style={{ flex: "1 1 320px" }}>
-					<div className="wg-header-badges">
-						<span className="wg-badge">Cloudflare Edge · WinGo Command &amp; Research</span>
-						<span className={`wg-status-pill ${syncStatusClass}`} role="status" aria-live="polite">
-							{syncStatusLabel}
-						</span>
-					</div>
-					<h1 className="wg-title">WinGo 30s Live AI Observatory</h1>
-					<p className="wg-sub wg-tabular">
-						Period {live.clock?.period || "-"} · Phase {live.clock?.phase || "OPEN"} · Countdown{" "}
-						{live.clock?.countdown_s ?? 0}s · {live.clock?.server_time_ist || "IST (UTC+05:30)"}
-					</p>
-					<GoalProgressBar
-						valuePct={roundProgressRawPct}
-						anchorPct={20}
-						label="30s Round Cycle Progress"
+				<div className="wg-header-brand">
+					<CountdownRing
+						countdownS={countdownS}
+						totalS={30}
+						phase={live.clock?.phase || "OPEN"}
 					/>
+					<div style={{ flex: "1 1 260px", minWidth: 0 }}>
+						<div className="wg-header-badges">
+							<span className="wg-badge">Cloudflare Edge · WinGo Command &amp; Research</span>
+							<span className={`wg-status-pill ${syncStatusClass}`} role="status" aria-live="polite">
+								<span className="wg-status-dot" aria-hidden="true" />
+								{syncStatusLabel}
+							</span>
+						</div>
+						<h1 className="wg-title">WinGo 30s Live AI Observatory</h1>
+						<p className="wg-sub wg-tabular">
+							Period {live.clock?.period || "-"} · Phase {live.clock?.phase || "OPEN"} ·{" "}
+							{live.clock?.server_time_ist || "IST (UTC+05:30)"}
+						</p>
+						<GoalProgressBar
+							valuePct={roundProgressRawPct}
+							anchorPct={20}
+							label="30s Round Cycle Progress"
+						/>
+					</div>
 				</div>
 				<nav className="wg-nav" aria-label="Primary sections">
 					<button

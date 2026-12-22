@@ -165,8 +165,13 @@ class PredictionScorecardLedger:
                         del self._predictions[k]
                 self._save()
 
-    def audit_settled_records(self, df: pd.DataFrame | list[dict[str, Any]]) -> dict[str, Any]:
-        """Audit settled draws against registered forecasts and synthetic backtest across all historical records."""
+    def audit_settled_records(
+        self,
+        df: pd.DataFrame | list[dict[str, Any]],
+        *,
+        include_synthetic_backfill: bool = False,
+    ) -> dict[str, Any]:
+        """Audit settled draws against real registered forecasts (synthetic backfill disabled by default)."""
         if df is None:
             return self.get_summary()
         if isinstance(df, list):
@@ -233,9 +238,9 @@ class PredictionScorecardLedger:
                         "timestamp_ist": str(pred.get("timestamp_ist", "")),
                     }
 
-            # 2. Backtest and audit all historical settled rows using causal past slices
+            # 2. Optional offline 3-rule heuristic backfill (disabled by default so live metrics contain only real issued predictions)
             df_valid = df_sorted.loc[df_sorted["number"].notna()].reset_index(drop=True)
-            if len(df_valid) >= 20:
+            if include_synthetic_backfill and len(df_valid) >= 20:
                 nums = df_valid["number"].astype(int).to_numpy().clip(0, 9)
                 periods = df_valid["period"].astype(str).to_numpy()
                 for i in range(15, len(nums)):

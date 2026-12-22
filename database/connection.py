@@ -344,7 +344,8 @@ def _fetch_per_channel_watermarks(conn: duckdb.DuckDBPyConnection) -> dict[str, 
         ).fetchall()
         return {str(r[0]): (int(r[1] or 0), str(r[2] or ""), str(r[3] or "0")) for r in rows}
 
-    row = conn.execute("SELECT COUNT(*), COALESCE(MAX(period), '') FROM records").fetchone()
+    rows = conn.execute("SELECT COUNT(*), COALESCE(MAX(period), '') FROM records").fetchall()
+    row = rows[0] if rows else None
     cnt = int(row[0] or 0) if row else 0
     max_p = str(row[1] or "") if row else ""
     return {"default": (cnt, max_p, f"legacy_{cnt}_{max_p}")} if cnt > 0 else {}
@@ -381,9 +382,10 @@ def get_channel_watermarks(
     watermark = (0, "", target_key)
     try:
         with scoped_connection(target, read_only=True, timeout=timeout) as conn:
-            has_tbl = conn.execute(
+            tbl_rows = conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'records'"
-            ).fetchone()
+            ).fetchall()
+            has_tbl = tbl_rows[0] if tbl_rows else None
             if has_tbl and has_tbl[0] > 0:
                 per_channel = _fetch_per_channel_watermarks(conn)
                 total_cnt = sum(v[0] for v in per_channel.values())

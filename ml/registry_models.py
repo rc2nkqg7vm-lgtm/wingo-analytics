@@ -230,6 +230,7 @@ def run_unified_model_benchmark(
     eval_results: list[dict[str, Any]] = []
     cal_probs_by_model: dict[str, np.ndarray] = {}
     eval_probs_by_model: dict[str, np.ndarray] = {}
+    eval_raw_by_model: dict[str, np.ndarray] = {}
     fitted_models: dict[str, Any] = {}
     gpu_used_any = False
 
@@ -273,6 +274,7 @@ def run_unified_model_benchmark(
 
         cal_probs_by_model[spec.display_name] = p_cal_raw
         eval_probs_by_model[spec.display_name] = p_eval_cal
+        eval_raw_by_model[spec.display_name] = p_eval_raw
         fitted_models[fid] = est
         eval_results.append(
             {
@@ -295,24 +297,25 @@ def run_unified_model_benchmark(
     ensembles: dict[str, dict[str, Any]] = {}
     if eval_probs_by_model:
         mat_eval = np.column_stack(list(eval_probs_by_model.values()))
+        mat_eval_raw = np.column_stack(list(eval_raw_by_model.values()))
         p_soft = np.mean(mat_eval, axis=1)
         votes = np.mean((mat_eval >= 0.5).astype(float), axis=1)
         p_hard = np.clip(votes, 0.05, 0.95)
         ensembles["Soft Voting Ensemble"] = compute_extended_binary_metrics(y_eval, p_soft, train_n=len(X_train), eval_n=len(X_eval))
         ensembles["Majority Hard Voting"] = compute_extended_binary_metrics(y_eval, p_hard, train_n=len(X_train), eval_n=len(X_eval))
 
-        # LogLoss inverse weighted ensemble using calibration slice
+        # LogLoss inverse weighted & stacked ensembles use matching raw scale across cal and eval slices
         mat_cal = np.column_stack(list(cal_probs_by_model.values()))
         if len(X_cal) >= 12 and len(np.unique(y_cal)) >= 2:
             losses = [float(np.mean((y_cal - np.clip(c, 1e-4, 1 - 1e-4)) ** 2)) for c in mat_cal.T]
             inv_w = np.array([1.0 / max(1e-4, loss_val) for loss_val in losses], dtype=float)
             inv_w /= inv_w.sum()
-            p_weighted = mat_eval @ inv_w
+            p_weighted = mat_eval_raw @ inv_w
             ensembles["Inverse-Brier Weighted"] = compute_extended_binary_metrics(y_eval, p_weighted, train_n=len(X_train), eval_n=len(X_eval))
 
             meta = LogisticRegression(C=0.5, max_iter=300)
             meta.fit(mat_cal, y_cal)
-            p_stacked = meta.predict_proba(mat_eval)[:, 1]
+            p_stacked = meta.predict_proba(mat_eval_raw)[:, 1]
             ensembles["Stacked Meta-Learner"] = compute_extended_binary_metrics(y_eval, p_stacked, train_n=len(X_train), eval_n=len(X_eval))
 
         p_null = np.full(len(y_eval), 0.5, dtype=float)

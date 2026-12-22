@@ -101,6 +101,20 @@ def _isolate_runtime_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requ
     monkeypatch.setattr(scorecard_mod, "SCORECARD_PATH", data_dir / "prediction_scorecard.json")
     monkeypatch.setattr(live_predictor, "CHECKPOINT_DIR", ckpt_dir)
     monkeypatch.setattr(live_predictor, "LIVE_FORECAST_JSON", ckpt_dir / "live_forecast_latest.json")
+    # Provide realistic loopback Host header for Streamlit AppTest while keeping production guard fail-closed on empty headers
+    monkeypatch.setenv("WINGO_PUBLIC_HARDENED", "0")
+    try:
+        import streamlit as _st
+
+        if hasattr(_st, "context") and hasattr(type(_st.context), "headers"):
+            monkeypatch.setattr(
+                type(_st.context),
+                "headers",
+                property(lambda _self: {"Host": "127.0.0.1:8501"}),
+                raising=False,
+            )
+    except Exception:
+        pass
 
     monkeypatch.setattr(scorecard_mod.PredictionScorecardLedger, "_instance", None)
     monkeypatch.setattr(paper_trader.PaperTradingEngine, "_instance", None)

@@ -191,17 +191,28 @@ def _normalize_colour_cell(raw_value: object) -> tuple[str, list[str]]:
 
 
 def _check_xlsx_zip_bomb(raw_bytes: bytes, max_uncompressed: int = MAX_DECOMPRESSED_RATIO_BYTES) -> None:
-    """Reject compressed .xlsx ZIP containers whose declared XML payloads exceed safe limits."""
+    """Reject compressed .xlsx ZIP containers whose actual decompressed payload exceeds safe limits."""
     import zipfile
 
     if not zipfile.is_zipfile(io.BytesIO(raw_bytes)):
         return
+    total_uncompressed = 0
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-        total_uncompressed = sum(info.file_size for info in zf.infolist())
-        if total_uncompressed > max_uncompressed:
-            raise ValueError(
-                f"Decompressed workbook payload ({total_uncompressed} bytes) exceeds safety limit."
-            )
+        for info in zf.infolist():
+            if info.file_size > max_uncompressed:
+                raise ValueError(
+                    f"Decompressed workbook payload ({info.file_size} bytes) exceeds safety limit."
+                )
+            with zf.open(info, "r") as member:
+                while True:
+                    chunk = member.read(65536)
+                    if not chunk:
+                        break
+                    total_uncompressed += len(chunk)
+                    if total_uncompressed > max_uncompressed:
+                        raise ValueError(
+                            f"Decompressed workbook payload exceeds safety limit ({max_uncompressed} bytes)."
+                        )
 
 
 def read_uploaded_file(uploaded_file: BinaryIO, filename: str, *, max_bytes: int = MAX_UPLOAD_BYTES) -> pd.DataFrame:

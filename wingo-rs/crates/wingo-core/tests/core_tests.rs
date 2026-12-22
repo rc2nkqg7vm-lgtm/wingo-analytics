@@ -106,4 +106,10 @@ fn ssrf_secret_masking_and_latex_escape() {
     assert!(!redacted.contains("mysecret"));
 
     assert_eq!(escape_latex("50% & _score #1 $x"), r"50\% \& \_score \#1 \$x");
+
+    // Non-ASCII Unicode digits must not panic on UTF-8 byte slicing
+    assert!(wingo_core::temporal::parse_yaarwin_period("202\u{0666}1111100050001").is_none());
+    let (_, d_opt, c_opt) = wingo_core::temporal::parse_period_id("x-202\u{0666}111101");
+    assert!(d_opt.is_none() && c_opt.is_none());
+    assert_eq!(clean_period_cell("202\u{0666}.0").as_deref(), Some("202\u{0666}.0"));
 }

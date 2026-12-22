@@ -99,27 +99,23 @@ def probe_gpu_capabilities(*, run_library_smoke: bool = False) -> GPUDeviceSnaps
         try:
             import pynvml
 
-            pynvml.nvmlInit()
-            try:
-                if pynvml.nvmlDeviceGetCount() > 0:
-                    h = pynvml.nvmlDeviceGetHandleByIndex(0)
-                    raw_name = pynvml.nvmlDeviceGetName(h)
-                    nvml_name = raw_name.decode("utf-8", errors="replace") if isinstance(raw_name, bytes) else str(raw_name)
-                    mem = pynvml.nvmlDeviceGetMemoryInfo(h)
-                    util = pynvml.nvmlDeviceGetUtilizationRates(h)
-                    vram_total = round(mem.total / (1024 * 1024), 1)
-                    vram_free = round(mem.free / (1024 * 1024), 1)
-                    vram_used = round(mem.used / (1024 * 1024), 1)
-                    util_pct = float(util.gpu)
-                    try:
-                        temp_c = int(pynvml.nvmlDeviceGetTemperature(h, pynvml.NVML_TEMPERATURE_GPU))
-                    except Exception:
-                        temp_c = None
-            finally:
+            if not getattr(pynvml, "_wingo_inited", False):
+                pynvml.nvmlInit()
+                setattr(pynvml, "_wingo_inited", True)
+            if pynvml.nvmlDeviceGetCount() > 0:
+                h = pynvml.nvmlDeviceGetHandleByIndex(0)
+                raw_name = pynvml.nvmlDeviceGetName(h)
+                nvml_name = raw_name.decode("utf-8", errors="replace") if isinstance(raw_name, bytes) else str(raw_name)
+                mem = pynvml.nvmlDeviceGetMemoryInfo(h)
+                util = pynvml.nvmlDeviceGetUtilizationRates(h)
+                vram_total = round(mem.total / (1024 * 1024), 1)
+                vram_free = round(mem.free / (1024 * 1024), 1)
+                vram_used = round(mem.used / (1024 * 1024), 1)
+                util_pct = float(util.gpu)
                 try:
-                    pynvml.nvmlShutdown()
+                    temp_c = int(pynvml.nvmlDeviceGetTemperature(h, pynvml.NVML_TEMPERATURE_GPU))
                 except Exception:
-                    pass
+                    temp_c = None
         except Exception:
             pass
 

@@ -620,10 +620,11 @@ def compute_sniper_optimization(
     pred_size = str(next_1.get("predicted_size", "Big"))
     pred_size_prob = float(next_1.get("predicted_size_prob", 0.50))
 
-    # 1. Consensus Voting
-    tot_votes = len(model_votes)
+    # 1. Consensus Voting (exclude unfitted Markov-echo catalog entries from agreement ratio)
+    fitted_votes = [v for v in model_votes if v.get("is_fitted", True) is not False]
+    tot_votes = len(fitted_votes)
     if tot_votes > 0:
-        matching_votes = sum(1 for v in model_votes if str(v.get("call_size", "")).lower() == pred_size.lower())
+        matching_votes = sum(1 for v in fitted_votes if str(v.get("call_size", "")).lower() == pred_size.lower())
         agreement_ratio = matching_votes / tot_votes
         agreement_pct = round(agreement_ratio * 100.0, 1)
     else:
@@ -1055,10 +1056,19 @@ class LivePredictionEngine:
         weights: dict[str, float] = {}
         stats: list[dict[str, Any]] = []
         fitted_bin: dict[str, Any] = {}
+        fitted_bin_eval: dict[str, Any] = {}
         gpu_devices_seen: set[str] = set()
 
         tier_cfg = ML_SCALE_TIERS.get(self.gpu_mode, ML_SCALE_TIERS["default"])
-        batch_sz = 768 if self.gpu_mode == "high_performance" else 512
+        batch_sz = 128 if self.gpu_mode == "high_performance" else 96
+        try:
+            from compute.gpu_manager import get_gpu_compute_manager
+
+            rec_bs = int(get_gpu_compute_manager().recommend_batch_size(model_tier=self.gpu_mode))
+            if rec_bs > 0:
+                batch_sz = min(batch_sz, rec_bs)
+        except Exception:
+            pass
 
         for idx_f, fid in enumerate(families):
             if is_gpu_stopped():
@@ -1067,7 +1077,7 @@ class LivePredictionEngine:
             if spec is None:
                 continue
             hp = build_family_hyperparams(self.gpu_mode, fid, markov_config=mcfg)
-            fam_bs = max(batch_sz, 1024) if fid.startswith("deep_") else batch_sz
+            fam_bs = min(128, max(batch_sz, 64)) if fid.startswith("deep_") else batch_sz
             if fid.startswith("deep_") and n_post >= 1000:
                 hp["epochs"] = min(int(hp.get("epochs", 10)), 6)
             hp["batch_size"] = min(fam_bs, max(16, len(X_tr) // 4))
@@ -1100,8 +1110,9 @@ class LivePredictionEngine:
             else:
                 hold = {"accuracy": 0.5, "brier": 0.25, "log_loss": 0.6931, "ece": 0.0}
 
+            fitted_bin_eval[fid] = est
             if fid == "markov_multi_param":
-                # Keep Markov trained cleanly on FULL raw sequence
+                # Keep X_tr-fit estimator strictly for holdout & conformal scoring; refit on full sequence only for serving
                 est = markov
 
             m_ms = round((time.perf_counter() - m_t0) * 1000.0, 2)
@@ -1195,11 +1206,11 @@ class LivePredictionEngine:
         ens_bs_acc_val: Optional[float] = None
         ens_brier_val: Optional[float] = None
         ens_ll_val: Optional[float] = None
-        if len(X_ev) >= 20 and len(np.unique(yb_ev)) >= 2 and fitted_bin:
+        if len(X_ev) >= 20 and len(np.unique(yb_ev)) >= 2 and fitted_bin_eval:
             try:
                 ens_p_ev = np.zeros(len(X_ev), dtype=np.float64)
                 ens_w = 0.0
-                for fid_k, est_k in fitted_bin.items():
+                for fid_k, est_k in fitted_bin_eval.items():
                     wk = float(self.model_weights.get(fid_k, 0.0))
                     if wk <= 0.0:
                         continue
@@ -1931,7 +1942,8 @@ class LivePredictionEngine:
         best_conf = p_big if best_side == "Big" else p_small
 
         scorecard = PredictionScorecardLedger.get_instance()
-        recent_audits = scorecard.get_audit_records(limit=15) if hasattr(scorecard, "get_audit_records") else []
+        raw_audits = scorecard.get_audit_records(limit=80) if hasattr(scorecard, "get_audit_records") else []
+        recent_audits = [r for r in raw_audits if not r.get("is_standby", False)][:15]
         is_cb_tripped, cb_reason = SniperParetoGate.evaluate_circuit_breaker(recent_audits)
 
         sniper_gate = SniperParetoGate(min_consensus=0.80, max_entropy=0.40)

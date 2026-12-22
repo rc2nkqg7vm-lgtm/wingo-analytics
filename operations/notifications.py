@@ -28,8 +28,17 @@ def validate_external_url(url: str, *, allow_localhost: bool = False) -> bool:
     if not raw or any(ch.isspace() for ch in raw):
         return False
     try:
+        from core.rust_accel import HAS_WINGO_RUST, wingo_rs
+
+        if HAS_WINGO_RUST and wingo_rs is not None and hasattr(wingo_rs, "validate_external_url_py"):
+            return bool(wingo_rs.validate_external_url_py(raw, allow_localhost))
+    except Exception:
+        pass
+    try:
         parsed = urlsplit(raw)
     except ValueError:
+        return False
+    if parsed.username is not None or parsed.password is not None:
         return False
     scheme = (parsed.scheme or "").lower()
     host = (parsed.hostname or "").strip().lower()
@@ -41,13 +50,23 @@ def validate_external_url(url: str, *, allow_localhost: bool = False) -> bool:
         return scheme in {"http", "https"}
     if scheme != "https":
         return False
+    cgnat = ipaddress.ip_network("100.64.0.0/10")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or (ip.version == 4 and ip in cgnat)
+        ):
             return False
     except ValueError:
-        # Hostname rather than literal IP; check single-label internal host aliases
+        # Hostname rather than literal IP; check single-label internal host aliases & numeric tricks
         if "." not in host and not allow_localhost:
+            return False
+        if host.startswith("0x") or all(part.isdigit() for part in host.split(".")):
             return False
     return True
 

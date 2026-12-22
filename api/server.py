@@ -421,11 +421,13 @@ def create_app(
                 db_ok = True
             else:
                 with scoped_connection(resolved_db, read_only=True, timeout=3.0) as conn:
-                    tbl = conn.execute(
+                    tbl_rows = conn.execute(
                         "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'records'"
-                    ).fetchone()
+                    ).fetchall()
+                    tbl = tbl_rows[0] if tbl_rows else None
                     if tbl and int(tbl[0]) > 0:
-                        row = conn.execute("SELECT COUNT(*) FROM records").fetchone()
+                        cnt_rows = conn.execute("SELECT COUNT(*) FROM records").fetchall()
+                        row = cnt_rows[0] if cnt_rows else None
                         records_count = int(row[0]) if row else 0
             wd.record_success("database", detail=f"records={records_count}")
         except Exception as exc:

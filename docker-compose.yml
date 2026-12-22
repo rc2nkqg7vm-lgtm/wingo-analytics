@@ -50,7 +50,10 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - WINGO_DB_PATH=${WINGO_DB_PATH:-/app/data/database/wingo.duckdb}
-      - WINGO_REQUIRE_CF_ACCESS=${WINGO_REQUIRE_CF_ACCESS:-1}
+      - WINGO_REQUIRE_CF_ACCESS=${WINGO_REQUIRE_CF_ACCESS:-0}
+      - WINGO_CF_TEAM_DOMAIN=${WINGO_CF_TEAM_DOMAIN:-}
+      - WINGO_CF_ACCESS_AUD=${WINGO_CF_ACCESS_AUD:-}
+      - WINGO_OWNER_EMAIL=${WINGO_OWNER_EMAIL:-}
       - WINGO_API_KEY=${WINGO_API_KEY:-}
     depends_on:
       - api

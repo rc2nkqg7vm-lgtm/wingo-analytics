@@ -144,6 +144,7 @@ class WinGoSupervisor:
                 )
             )
 
+        bind_host = os.environ.get("WINGO_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
         if self.include_api:
             cmd_api = [
                 py_exe,
@@ -151,7 +152,7 @@ class WinGoSupervisor:
                 "uvicorn",
                 "api.server:app",
                 "--host",
-                "127.0.0.1",
+                bind_host,
                 "--port",
                 "8000",
             ]
@@ -174,6 +175,8 @@ class WinGoSupervisor:
                 "streamlit",
                 "run",
                 str(PROJECT_ROOT / "app.py"),
+                "--server.address",
+                bind_host,
                 "--server.port",
                 "8501",
                 "--server.headless",

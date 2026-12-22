@@ -220,6 +220,7 @@ impl EdgeSnapshotPublisher {
         }
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
             http,

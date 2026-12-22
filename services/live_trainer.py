@@ -38,7 +38,7 @@ try:
 except Exception:
     pass
 
-from analytics.ml_tiers import clear_gpu_stop, is_gpu_stopped, normalize_ml_scale_tier, request_gpu_stop  # noqa: E402
+from analytics.ml_tiers import clear_gpu_stop, is_gpu_stopped, normalize_ml_scale_tier  # noqa: E402
 from compute.gpu_manager import get_gpu_compute_manager  # noqa: E402
 from database.connection import get_db_path  # noqa: E402
 from database.repository import load_records_decoupled  # noqa: E402
@@ -166,8 +166,7 @@ class ContinuousLiveTrainer:
         return self.get_status()
 
     def stop(self) -> bool:
-        """Stop continuous GPU training cleanly and cancel queued trainer work."""
-        request_gpu_stop()
+        """Stop continuous GPU training cleanly without creating a global .stop_all sentinel."""
         with self._lock:
             was_running = self._is_running
             self._is_running = False
@@ -246,7 +245,8 @@ class ContinuousLiveTrainer:
         limit_rows: Optional[int] = None,
     ) -> dict[str, Any]:
         """Execute one synchronous GPU training + statistical report + Next-1/Next-5 forecast cycle."""
-        clear_gpu_stop()
+        if is_gpu_stopped():
+            return {"status": "stopped", "message": "Global stop sentinel is active; refusing to start training."}
         mcfg = self._read_markov_params_from_db()
         with self._lock:
             mode = normalize_ml_scale_tier(gpu_mode or self._gpu_mode)

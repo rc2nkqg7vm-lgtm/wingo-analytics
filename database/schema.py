@@ -257,10 +257,11 @@ CREATE TABLE IF NOT EXISTS users_rbac (
 
 
 def _table_exists(conn: duckdb.DuckDBPyConnection, table_name: str) -> bool:
-    row = conn.execute(
+    rows = conn.execute(
         "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
         [table_name],
-    ).fetchone()
+    ).fetchall()
+    row = rows[0] if rows else None
     return bool(row and row[0] > 0)
 
 

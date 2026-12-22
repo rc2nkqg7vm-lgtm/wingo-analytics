@@ -47,7 +47,7 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
     def _check_secret(self) -> bool:
         expected = os.environ.get("WINGO_ML_SIDECAR_SECRET", "").strip()
         if not expected:
-            return True
+            return os.environ.get("WINGO_ML_SIDECAR_ALLOW_INSECURE", "0") == "1"
         provided = (self.headers.get("X-WinGo-Sidecar-Secret") or "").strip()
         return bool(provided and hmac.compare_digest(provided, expected))
 
@@ -87,13 +87,14 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
         if not self._check_secret():
             self._send_json(403, {"detail": "unauthorized"})
             return
+        route_path = self.path.split("?", 1)[0]
         try:
-            if self.path == "/health":
+            if route_path == "/health":
                 from analytics.gpu_models import get_gpu_accelerator_info
 
                 self._send_json(200, {"status": "alive", "gpu": get_gpu_accelerator_info()})
                 return
-            if self.path == "/gpu/status":
+            if route_path == "/gpu/status":
                 from compute.gpu_manager import get_gpu_compute_manager
 
                 mgr = get_gpu_compute_manager()
@@ -105,13 +106,13 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
-            if self.path == "/training/jobs":
+            if route_path == "/training/jobs":
                 from compute.gpu_manager import get_gpu_compute_manager
 
                 mgr = get_gpu_compute_manager()
                 self._send_json(200, {"jobs": mgr.list_jobs(limit=50)})
                 return
-            if self.path == "/models/families":
+            if route_path == "/models/families":
                 from ml.registry_models import FAST_CORE_FAMILIES, MODEL_CATALOG, list_model_families
 
                 self._send_json(
@@ -123,7 +124,7 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
-            if self.path == "/forecast/live":
+            if route_path == "/forecast/live":
                 from services.live_trainer import get_live_trainer
 
                 trainer = get_live_trainer()
@@ -151,8 +152,9 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"detail": "Malformed JSON body"})
             return
 
+        route_path = self.path.split("?", 1)[0]
         try:
-            if self.path == "/models/benchmark":
+            if route_path == "/models/benchmark":
                 from database.connection import get_db_path, scoped_connection
                 from database.repository import load_all_records
                 from ml.registry_models import FAST_CORE_FAMILIES, MODEL_CATALOG, run_unified_model_benchmark
@@ -178,7 +180,7 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
                 out = {k: v for k, v in res.items() if k != "fitted_models"}
                 self._send_json(200, out)
                 return
-            if self.path == "/forecast/trigger":
+            if route_path == "/forecast/trigger":
                 from services.live_trainer import get_live_trainer
 
                 raw_mode = body.get("gpu_mode")
@@ -193,8 +195,8 @@ class MLSidecarHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(200, snap)
                 return
-            if self.path.startswith("/training/jobs/"):
-                parts = [p for p in self.path.split("/") if p]
+            if route_path.startswith("/training/jobs/"):
+                parts = [p for p in route_path.split("/") if p]
                 if len(parts) == 4 and parts[0] == "training" and parts[1] == "jobs":
                     from compute.gpu_manager import get_gpu_compute_manager
 

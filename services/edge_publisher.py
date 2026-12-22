@@ -138,7 +138,7 @@ def build_sanitized_public_snapshot(
         chips_out.append(
             {
                 "period": str(ch.get("period") or ""),
-                "predicted_size": str(ch.get("predicted_size") or ""),
+                "predicted_size": str(ch.get("predicted_size") or ch.get("pred") or ""),
                 "hit": bool(ch.get("hit", False)),
             }
         )
@@ -249,6 +249,14 @@ class EdgeSnapshotPublisher:
         ).strip()
         self._lock = threading.Lock()
         self._last_key: str = ""
+        self._last_publish_mono: float = 0.0
+        self._last_payload_hash: str = ""
+        self._consecutive_failures: int = 0
+        self._circuit_open_until_mono: float = 0.0
+        self._min_interval_s: float = max(
+            0.0,
+            float(os.environ.get("WINGO_EDGE_MIN_PUBLISH_INTERVAL_S", "90.0")),
+        )
 
     def is_configured(self) -> bool:
         return bool(self._publish_url and self._hmac_secret)
@@ -260,9 +268,17 @@ class EdgeSnapshotPublisher:
         recent_draws: Optional[list[dict[str, Any]]] = None,
         clock_sync: Optional[dict[str, Any]] = None,
         scorecard_summary: Optional[dict[str, Any]] = None,
+        force: bool = False,
     ) -> bool:
+        import hashlib
+        import time
+
         if not self.is_configured():
             return False
+        now_mono = time.monotonic()
+        with self._lock:
+            if not force and now_mono < self._circuit_open_until_mono:
+                return False
         sc_sum = scorecard_summary
         if sc_sum is None:
             try:
@@ -275,33 +291,58 @@ class EdgeSnapshotPublisher:
             scorecard_summary=sc_sum,
             clock_sync=clock_sync,
         )
+        # Hash content excluding volatile server clock to avoid wasting KV free-tier writes (1,000/day cap)
+        stable_view = {k: v for k, v in sanitized.items() if k not in {"clock", "generated_at_ist"}}
+        payload_hash = hashlib.sha256(
+            json.dumps(stable_view, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        ).hexdigest()
         dedup_key = f"{sanitized.get('generated_at_ist')}|{(sanitized.get('next_1_summary') or {}).get('target_period')}"
         with self._lock:
-            if dedup_key == self._last_key:
+            if not force and (dedup_key == self._last_key or payload_hash == self._last_payload_hash):
+                return True
+            if (
+                not force
+                and self._last_publish_mono > 0.0
+                and (now_mono - self._last_publish_mono) < self._min_interval_s
+            ):
                 return True
         body = json.dumps(sanitized, separators=(",", ":"), default=str).encode("utf-8")
         ts_str, sig_hdr = sign_edge_payload(body, self._hmac_secret)
-        try:
-            resp = httpx.post(
-                self._publish_url,
-                content=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-WinGo-Timestamp": ts_str,
-                    "X-WinGo-Signature": sig_hdr,
-                },
-                timeout=4.0,
-                trust_env=False,
-            )
-            if 200 <= resp.status_code < 300:
-                with self._lock:
-                    self._last_key = dedup_key
-                return True
-            logger.debug("Edge publish non-2xx: %s", resp.status_code)
-            return False
-        except Exception as exc:
-            logger.debug("Edge publish skipped/offline (%s)", exc)
-            return False
+        last_ok = False
+        for attempt in range(2):
+            try:
+                resp = httpx.post(
+                    self._publish_url,
+                    content=body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-WinGo-Timestamp": ts_str,
+                        "X-WinGo-Signature": sig_hdr,
+                    },
+                    timeout=4.0,
+                    trust_env=False,
+                )
+                if 200 <= resp.status_code < 300:
+                    with self._lock:
+                        self._last_key = dedup_key
+                        self._last_payload_hash = payload_hash
+                        self._last_publish_mono = time.monotonic()
+                        self._consecutive_failures = 0
+                        self._circuit_open_until_mono = 0.0
+                    return True
+                if resp.status_code < 500 and resp.status_code != 429:
+                    logger.debug("Edge publish non-retryable status: %s", resp.status_code)
+                    break
+            except Exception as exc:
+                logger.debug("Edge publish attempt %d failed (%s)", attempt + 1, exc)
+            if attempt == 0:
+                time.sleep(0.4)
+        with self._lock:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= 3:
+                backoff_s = min(300.0, 30.0 * (2 ** min(3, self._consecutive_failures - 3)))
+                self._circuit_open_until_mono = time.monotonic() + backoff_s
+        return last_ok
 
     def publish_async(
         self,

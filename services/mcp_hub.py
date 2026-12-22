@@ -140,13 +140,14 @@ class MultiMCPHub:
             "tier": sniper_tier,
             "progression": step_progression,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "status": "DISPATCHED",
+            "status": "NOT_CONFIGURED",
+            "reason": "Direct Zapier webhook integration is disabled in standalone Python runtime; use AlertDispatcher for live alerts.",
         }
-        logger.info("Dispatched Quantum Sniper Alert via Zapier: %s", payload["signal"])
+        logger.debug("Quantum Sniper webhook stub skipped (not configured): %s", payload["signal"])
         return payload
 
     def archive_scorecard_to_cloud(self, summary: dict[str, Any]) -> dict[str, Any]:
-        """Archive latest audited performance to MongoDB Atlas telemetry."""
+        """Archive latest audited performance to MongoDB Atlas telemetry (unconnected stub)."""
         record = {
             "archived_at_utc": datetime.now(timezone.utc).isoformat(),
             "total_audited": summary.get("total_audited", 0),
@@ -154,6 +155,7 @@ class MultiMCPHub:
             "sniper_accuracy_pct": summary.get("sniper_accuracy_pct", 0.0),
             "unit_profit_factor": summary.get("unit_profit_factor", 0.0),
             "target": "mongodb-atlas://telemetry/scorecard",
-            "status": "SYNCED",
+            "status": "NOT_CONFIGURED",
+            "reason": "MongoDB Atlas driver/connection is not configured in standalone Python runtime.",
         }
         return record

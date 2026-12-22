@@ -32,6 +32,7 @@ impl YaarWinClient {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs_f64(timeout_s.max(1.0)))
             .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
             http,

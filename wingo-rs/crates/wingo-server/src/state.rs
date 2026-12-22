@@ -184,7 +184,9 @@ impl AppState {
             .and_then(|p| p.parent())
             .map(|p| p.join("backups").join("dr_snapshots"));
         let http = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -335,9 +337,9 @@ impl AppState {
         let hedge_val = serde_json::to_value(&hedge).unwrap_or(Value::Null);
         let regime_info = json!({
             "regime": regime_val.get("active_regime").and_then(Value::as_str).unwrap_or("DIFFUSION"),
-            "p_momentum": regime_val.get("regime_probs").and_then(|p| p.get("momentum")).and_then(Value::as_f64).unwrap_or(0.33),
-            "p_alternation": regime_val.get("regime_probs").and_then(|p| p.get("alternation")).and_then(Value::as_f64).unwrap_or(0.33),
-            "p_diffusion": regime_val.get("regime_probs").and_then(|p| p.get("diffusion")).and_then(Value::as_f64).unwrap_or(0.34),
+            "p_momentum": regime_val.get("regime_probs").and_then(|p| p.get("MOMENTUM").or_else(|| p.get("momentum"))).and_then(Value::as_f64).unwrap_or(0.33),
+            "p_alternation": regime_val.get("regime_probs").and_then(|p| p.get("ALTERNATION").or_else(|| p.get("alternation"))).and_then(Value::as_f64).unwrap_or(0.33),
+            "p_diffusion": regime_val.get("regime_probs").and_then(|p| p.get("DIFFUSION").or_else(|| p.get("diffusion"))).and_then(Value::as_f64).unwrap_or(0.34),
         });
         let snap = json!({
             "engine": "rust_markov_hmm_fallback",

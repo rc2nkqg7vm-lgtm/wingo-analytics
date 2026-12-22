@@ -29,7 +29,7 @@ pub fn sanitize_spreadsheet_cell(value: &str) -> String {
 
 pub fn clean_period_cell(raw: &str) -> Option<String> {
     static TAIL_DOT_ZERO_RE: OnceLock<Regex> = OnceLock::new();
-    let re = TAIL_DOT_ZERO_RE.get_or_init(|| Regex::new(r"^(\d+)\.0+$").expect("valid regex"));
+    let re = TAIL_DOT_ZERO_RE.get_or_init(|| Regex::new(r"^([0-9]+)\.0+$").expect("valid regex"));
 
     let mut text = raw.trim().to_string();
     if text.is_empty() {

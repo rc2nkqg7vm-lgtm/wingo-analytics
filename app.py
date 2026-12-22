@@ -133,6 +133,13 @@ def _load_db_inventory() -> tuple[list[dict[str, Any]], tuple[int, str, str]]:
 
 
 def main() -> None:
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from services.edge_publisher import load_project_env_file
+
+            load_project_env_file()
+        except Exception:
+            pass
     try:
         req_headers = dict(getattr(getattr(st, "context", None), "headers", {}) or {})
     except Exception:

@@ -45,9 +45,10 @@ def check_duckdb(db_path: Optional[Path] = None) -> dict[str, Any]:
         }
     try:
         with scoped_connection(resolved, read_only=True, timeout=8.0) as conn:
-            tbl = conn.execute(
+            tbl_rows = conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'records'"
-            ).fetchone()
+            ).fetchall()
+            tbl = tbl_rows[0] if tbl_rows else None
             if not tbl or int(tbl[0]) == 0:
                 return {
                     "status": "WARN",
@@ -55,16 +56,18 @@ def check_duckdb(db_path: Optional[Path] = None) -> dict[str, Any]:
                     "records_count": 0,
                     "latest_period": None,
                 }
-            row = conn.execute("SELECT COUNT(*) FROM records").fetchone()
+            cnt_rows = conn.execute("SELECT COUNT(*) FROM records").fetchall()
+            row = cnt_rows[0] if cnt_rows else None
             count = int(row[0]) if row else 0
-            latest_row = conn.execute(
+            latest_rows = conn.execute(
                 """
                 SELECT period, event_time_utc, imported_at, number, colors, big_small
                 FROM records
                 ORDER BY COALESCE(event_time_utc, imported_at) DESC
                 LIMIT 1
                 """
-            ).fetchone()
+            ).fetchall()
+            latest_row = latest_rows[0] if latest_rows else None
             latest = None
             if latest_row:
                 ev_time = latest_row[1] or latest_row[2]

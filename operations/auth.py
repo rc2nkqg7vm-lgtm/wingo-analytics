@@ -110,12 +110,14 @@ class RBACManager:
         if not self.db_path.exists():
             return False
         with scoped_connection(self.db_path, read_only=True, timeout=3.0) as conn:
-            row = conn.execute(
+            tbl_rows = conn.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'users_rbac'"
-            ).fetchone()
+            ).fetchall()
+            row = tbl_rows[0] if tbl_rows else None
             if not row or int(row[0]) == 0:
                 return False
-            cnt = conn.execute("SELECT COUNT(*) FROM users_rbac WHERE enabled = TRUE").fetchone()
+            cnt_rows = conn.execute("SELECT COUNT(*) FROM users_rbac WHERE enabled = TRUE").fetchall()
+            cnt = cnt_rows[0] if cnt_rows else None
             return bool(cnt and int(cnt[0]) > 0)
 
     def log_audit_event(
@@ -252,7 +254,9 @@ def verify_cf_access_jwt(
 
     keys = jwks_keys if jwks_keys is not None else _fetch_cf_access_jwks(clean_team)
     kid = str(hdr.get("kid") or "")
-    candidates = [k for k in keys if not kid or str(k.get("kid") or "") == kid] or keys
+    candidates = [k for k in keys if str(k.get("kid") or "") == kid] if kid else keys
+    if not candidates:
+        return None
     signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
     for k in candidates:
         if verify_rs256_jwk(signing_input, sig, k):
@@ -277,17 +281,29 @@ def evaluate_studio_request_access(
         raw_host = host_hdr[1:].split("]", 1)[0]
     else:
         raw_host = host_hdr.split(":")[0].strip()
-    proxy_headers = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "forwarded", "cf-access-jwt-assertion")
+    proxy_headers = (
+        "cf-connecting-ip",
+        "cf-ray",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+        "forwarded",
+        "cf-access-jwt-assertion",
+    )
     has_proxy_hdr = any(bool(norm.get(h)) for h in proxy_headers)
     remote_host = bool(raw_host) and raw_host not in {"127.0.0.1", "localhost", "::1"}
     remote_peer = client_host is not None and str(client_host).strip().lower() not in {"127.0.0.1", "localhost", "::1"}
+    hardened_env = os.environ.get("WINGO_PUBLIC_HARDENED", "0") == "1"
     enforced = (
-        (os.environ.get("WINGO_REQUIRE_CF_ACCESS", "0") == "1")
+        (os.environ.get("WINGO_REQUIRE_CF_ACCESS", "0") == "1" or hardened_env)
         if require_access is None
         else bool(require_access)
     )
 
-    if not enforced and not has_proxy_hdr and not remote_host and not remote_peer:
+    # Fail closed if headers are empty and peer address wasn't explicitly confirmed loopback
+    missing_identity = not raw_host and client_host is None
+    if not enforced and not has_proxy_hdr and not remote_host and not remote_peer and not missing_identity:
         return True, "local_loopback"
 
     t_domain = (team_domain if team_domain is not None else os.environ.get("WINGO_CF_TEAM_DOMAIN", "")).strip()

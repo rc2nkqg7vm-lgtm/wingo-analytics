@@ -181,16 +181,19 @@ class TelegramBotService:
             consensus = f"{sniper_opt.get('model_agreement_count', 0)} / {sniper_opt.get('total_models_voting', 24)}"
             stake_units = f"{h0.get('kelly_staking', {}).get('recommended_stake_units', 1)}u"
             is_sniper = bool(h0.get("sniper_pareto_gate", {}).get("is_sniper_active", False))
+            hedge_color = hedge_info.get("color_hedge") or hedge_info.get("color_leg") or {}
             hedge_str = str(
                 hedge_info.get("strategy_headline")
                 or (
-                    f"Color ({(hedge_info.get('color_leg') or {}).get('target', pred_col)}) + Triplet Hedge"
+                    f"Color ({hedge_color.get('target', pred_col)}) + Triplet Hedge"
                     if hedge_info
                     else "Color + Triplet Hedge Active"
                 )
             )
             ent_val = h0.get("entropy_score")
-            ent_str = f"{float(ent_val):.2f}" if ent_val is not None else "0.25"
+            if ent_val is None:
+                ent_val = (h0.get("conformal_prediction") or {}).get("entropy")
+            ent_str = f"{float(ent_val):.2f}" if ent_val is not None else "N/A"
 
             payload = SniperAlertPayload(
                 period_id=target_period,

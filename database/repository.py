@@ -48,10 +48,11 @@ _logger = logging.getLogger(__name__)
 def _table_exists(conn: duckdb.DuckDBPyConnection, table_name: str) -> bool:
     """Return True if *table_name* exists in the default schema."""
     try:
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?",
             [table_name],
-        ).fetchone()
+        ).fetchall()
+        row = rows[0] if rows else None
         return bool(row and row[0] > 0)
     except duckdb.Error as exc:
         _logger.warning("Failed checking table existence for '%s': %s", table_name, exc)
@@ -85,7 +86,8 @@ def get_tx_seq(conn: duckdb.DuckDBPyConnection) -> int:
     """Return the current monotonic dataset transaction sequence integer."""
     if not _table_exists(conn, "dataset_meta"):
         return 0
-    row = conn.execute("SELECT value FROM dataset_meta WHERE key = 'tx_seq'").fetchone()
+    rows = conn.execute("SELECT value FROM dataset_meta WHERE key = 'tx_seq'").fetchall()
+    row = rows[0] if rows else None
     if row is None or row[0] is None:
         return 0
     try:
@@ -165,10 +167,11 @@ def save_raw_rows(
     if raw_df is None or raw_df.empty or not _table_exists(conn, "raw_imports"):
         return
 
-    existing_cnt = conn.execute(
+    existing_rows = conn.execute(
         "SELECT COUNT(*) FROM raw_imports WHERE import_id = ?",
         [import_id],
-    ).fetchone()
+    ).fetchall()
+    existing_cnt = existing_rows[0] if existing_rows else None
     if existing_cnt and int(existing_cnt[0]) > 0:
         return
 
@@ -385,14 +388,15 @@ def save_records(
                 ctype,
             ))
 
-        new_cnt_row = conn.execute(
+        new_cnt_rows = conn.execute(
             """
             SELECT COUNT(*)
             FROM _stage_clean_records s
             LEFT JOIN records r ON s.channel_id = r.channel_id AND s.period = r.period
             WHERE r.period IS NULL
             """
-        ).fetchone()
+        ).fetchall()
+        new_cnt_row = new_cnt_rows[0] if new_cnt_rows else None
         summary["inserted"] = int(new_cnt_row[0]) if new_cnt_row else 0
 
         if summary["inserted"] > 0 or summary["conflicting_duplicates"] > 0 or rev_rows:
@@ -505,7 +509,8 @@ def load_all_records(
             [str(channel_id)],
         ).fetchdf()
     else:
-        has_live = conn.execute("SELECT 1 FROM records WHERE channel_id = 'wingo_30s' LIMIT 1").fetchone()
+        has_live_rows = conn.execute("SELECT 1 FROM records WHERE channel_id = 'wingo_30s' LIMIT 1").fetchall()
+        has_live = has_live_rows[0] if has_live_rows else None
         if has_live:
             df = conn.execute(
                 """
@@ -573,7 +578,8 @@ def load_records_by_source(
             [source_filter],
         ).fetchdf()
     else:
-        has_live = conn.execute("SELECT 1 FROM records WHERE channel_id = 'wingo_30s' LIMIT 1").fetchone()
+        has_live_rows = conn.execute("SELECT 1 FROM records WHERE channel_id = 'wingo_30s' LIMIT 1").fetchall()
+        has_live = has_live_rows[0] if has_live_rows else None
         if has_live:
             df = conn.execute(
                 """
@@ -645,9 +651,11 @@ def get_record_count(conn: duckdb.DuckDBPyConnection, channel_id: Optional[str] 
     if not _table_exists(conn, "records"):
         return 0
     if channel_id is not None:
-        row = conn.execute("SELECT COUNT(*) FROM records WHERE channel_id = ?", [channel_id]).fetchone()
+        rows = conn.execute("SELECT COUNT(*) FROM records WHERE channel_id = ?", [channel_id]).fetchall()
+        row = rows[0] if rows else None
     else:
-        row = conn.execute("SELECT COUNT(*) FROM records").fetchone()
+        rows = conn.execute("SELECT COUNT(*) FROM records").fetchall()
+        row = rows[0] if rows else None
     return int(row[0]) if row else 0
 
 
@@ -888,7 +896,8 @@ def stage_live_parquet_snapshot(
         per_channel = _fetch_per_channel_watermarks(conn)
         watermark_sig = _build_watermark_signature(per_channel)
         row_cnt = int(sum(v[0] for v in per_channel.values()))
-        max_p_row = conn.execute("SELECT COALESCE(MAX(period), '') FROM records").fetchone()
+        max_p_rows = conn.execute("SELECT COALESCE(MAX(period), '') FROM records").fetchall()
+        max_p_row = max_p_rows[0] if max_p_rows else None
         pq_sha = _file_sha256(tmp_pq)
 
         manifest_payload = {

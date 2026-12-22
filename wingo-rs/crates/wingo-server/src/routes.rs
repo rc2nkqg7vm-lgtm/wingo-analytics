@@ -42,7 +42,7 @@ fn check_auth(
 ) -> Result<wingo_store::auth::AuthUser, (StatusCode, Response)> {
     let ip = peer_ip
         .map(|Extension(p)| p.0)
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     authorize_request(state, headers, ip, method, path, role).map_err(|(code, raw)| {
         (code, ([("Content-Type", "application/json")], raw).into_response())
     })

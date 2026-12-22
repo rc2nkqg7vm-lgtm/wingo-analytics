@@ -121,7 +121,7 @@ pub async fn security_middleware(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0.ip())
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let peer_ip = peer_addr.to_string();
     req.extensions_mut().insert(PeerIp(peer_addr));
     let cid = req

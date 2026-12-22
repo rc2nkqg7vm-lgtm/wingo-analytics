@@ -22,6 +22,7 @@ FROM python:3.12-slim AS runtime
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    WINGO_BIND_HOST=0.0.0.0 \
     PATH="/home/wingo/.local/bin:$PATH"
 
 # Create unprivileged enterprise service account
@@ -42,7 +43,7 @@ USER wingo:wingo
 EXPOSE 8000 8501
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python scripts/health_check.py --quiet || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)" || exit 1
 
 ENTRYPOINT ["python", "-m", "operations.supervisor"]
 CMD []

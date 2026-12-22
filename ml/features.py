@@ -86,7 +86,31 @@ def build_causal_feature_matrix(
     bs = (nums >= 5).astype(int)
     parity = (nums % 2).astype(float)
     periods_raw = ordered["period"].astype(str) if "period" in ordered.columns else pd.Series([str(i) for i in range(n)])
+    # Derive stable cyclic positional index from actual period draw slot (prevents train-serve skew across slice lengths)
     seq_idx = np.arange(n, dtype=float)
+    if "period" in ordered.columns:
+        try:
+            from core.temporal import parse_yaarwin_period
+
+            derived = np.empty(n, dtype=float)
+            all_parsed = True
+            for i_p, p_val in enumerate(periods_raw):
+                parsed = parse_yaarwin_period(str(p_val))
+                if parsed is None:
+                    # Try trailing 4 digits for numeric period IDs
+                    digits = "".join(ch for ch in str(p_val) if ch.isdigit())
+                    if len(digits) >= 4:
+                        derived[i_p] = float(int(digits[-4:]) - 1)
+                    else:
+                        all_parsed = False
+                        break
+                else:
+                    # parse_yaarwin_period returns (draw_date, series_code, draw_index, daily_max_draws)
+                    derived[i_p] = float(parsed[2] - 1) if isinstance(parsed, tuple) else float(parsed.draw_index - 1)
+            if all_parsed:
+                seq_idx = derived
+        except Exception:
+            pass
 
     is_green = np.array([1.0 if "green" in COLOURS_BY_NUMBER.get(int(d), []) else 0.0 for d in nums], dtype=float)
     is_violet = np.array([1.0 if "violet" in COLOURS_BY_NUMBER.get(int(d), []) else 0.0 for d in nums], dtype=float)

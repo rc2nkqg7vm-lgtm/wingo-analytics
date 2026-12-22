@@ -20,9 +20,13 @@ services:
       - WINGO_ENV=production
       - DUCKDB_TIMEOUT=8.0
       - CUDA_VISIBLE_DEVICES=0
+      - WINGO_BIND_HOST=0.0.0.0
       - WINGO_DB_PATH=${WINGO_DB_PATH:-/app/data/database/wingo.duckdb}
       - WINGO_PUBLIC_HARDENED=${WINGO_PUBLIC_HARDENED:-1}
-      - WINGO_REQUIRE_CF_ACCESS=${WINGO_REQUIRE_CF_ACCESS:-1}
+      - WINGO_REQUIRE_CF_ACCESS=${WINGO_REQUIRE_CF_ACCESS:-0}
+      - WINGO_CF_TEAM_DOMAIN=${WINGO_CF_TEAM_DOMAIN:-}
+      - WINGO_CF_ACCESS_AUD=${WINGO_CF_ACCESS_AUD:-}
+      - WINGO_OWNER_EMAIL=${WINGO_OWNER_EMAIL:-}
       - WINGO_TRUST_CF_HEADERS=${WINGO_TRUST_CF_HEADERS:-0}
       - WINGO_TUNNEL_SHARED_SECRET=${WINGO_TUNNEL_SHARED_SECRET:-}
       - WINGO_API_KEY=${WINGO_API_KEY:-}
@@ -41,7 +45,7 @@ services:
               count: all
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "python", "scripts/health_check.py", "--quiet"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
       interval: 20s
       timeout: 5s
       retries: 3

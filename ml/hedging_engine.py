@@ -94,8 +94,15 @@ def compute_dual_leg_hedge(
     # Scenario E: Complete Sequence Miss (Recovered via Step 2 of Progression Plan)
     scen_e_net = round(-total_hedged_outlay, 2)
 
+    headline_parts = [f"{pred_size} (₹{primary_stake:.0f})"]
+    if color_stake > 0:
+        headline_parts.append(f"{pred_color} (₹{color_stake:.0f})")
+    if digit_total_stake > 0 and top3_digits:
+        headline_parts.append(f"Triplet {top3_digits} (₹{digit_total_stake:.0f})")
+
     return {
         "status": "ready",
+        "strategy_headline": " + ".join(headline_parts),
         "primary_leg": {
             "target": pred_size,
             "win_probability": round(p_size, 4),

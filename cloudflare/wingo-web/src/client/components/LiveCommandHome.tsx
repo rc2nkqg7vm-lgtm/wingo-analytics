@@ -106,6 +106,36 @@ export function LiveCommandHome({
 
 	const freshness = live.edge_freshness;
 	const isStaleSnapshot = Boolean(freshness?.stale);
+	const recent30 = draws.slice(-30);
+	const bigRecent = recent30.filter((d) => String(d.big_small).toLowerCase() === "big").length;
+	const smallRecent = recent30.length - bigRecent;
+	const bigPct = recent30.length > 0 ? Math.round((bigRecent / recent30.length) * 100) : 50;
+	const nextColorLower = String(next1?.predicted_color || "").toLowerCase();
+	const focalTone = nextColorLower.includes("violet")
+		? "wg-focal-violet"
+		: nextColorLower.includes("red")
+			? "wg-focal-red"
+			: nextColorLower.includes("green")
+				? "wg-focal-green"
+				: "wg-focal-neutral";
+
+	function onTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+		const idx = SUBPAGES.findIndex((s) => s.code === subpage);
+		if (idx < 0) return;
+		if (e.key === "ArrowRight") {
+			e.preventDefault();
+			setSubpage(SUBPAGES[(idx + 1) % SUBPAGES.length].code);
+		} else if (e.key === "ArrowLeft") {
+			e.preventDefault();
+			setSubpage(SUBPAGES[(idx - 1 + SUBPAGES.length) % SUBPAGES.length].code);
+		} else if (e.key === "Home") {
+			e.preventDefault();
+			setSubpage(SUBPAGES[0].code);
+		} else if (e.key === "End") {
+			e.preventDefault();
+			setSubpage(SUBPAGES[SUBPAGES.length - 1].code);
+		}
+	}
 
 	return (
 		<div>
@@ -135,13 +165,21 @@ export function LiveCommandHome({
 						Open Statistical Research
 					</button>
 				</div>
-				<div className="wg-subnav" role="tablist" aria-label="Live AI Command Workspaces">
+				<div
+					className="wg-subnav"
+					role="tablist"
+					aria-label="Live AI Command Workspaces"
+					onKeyDown={onTabKeyDown}
+				>
 					{SUBPAGES.map((s) => (
 						<button
 							key={s.code}
+							id={`wg-tab-${s.code}`}
 							type="button"
 							role="tab"
 							aria-selected={subpage === s.code}
+							aria-controls={`wg-panel-${s.code}`}
+							tabIndex={subpage === s.code ? 0 : -1}
 							className={`wg-btn ${subpage === s.code ? "wg-btn-primary" : ""}`}
 							onClick={() => setSubpage(s.code)}
 						>
@@ -151,27 +189,45 @@ export function LiveCommandHome({
 				</div>
 			</section>
 
+			<div
+				id={`wg-panel-${subpage}`}
+				role="tabpanel"
+				aria-labelledby={`wg-tab-${subpage}`}
+			>
 			{subpage === "cockpit" && (
 				<>
 					<section className="wg-grid">
-						<div className="wg-card">
+						<div className={`wg-card wg-focal-card ${focalTone}`}>
 							<div className="wg-kicker">Next-1 Summary Call</div>
 							<div className="wg-metric">
 								{next1 ? `${next1.predicted_size} · ${next1.predicted_color}` : "Awaiting Draw"}
 							</div>
-							<p className="wg-sub">
+							<p className="wg-sub wg-tabular">
 								Target: {next1?.target_period || "-"} · Tier: {next1?.conviction_tier || "MODERATE"}
 							</p>
 							{next1?.top3_digits && next1.top3_digits.length > 0 && (
-								<p className="wg-sub" style={{ marginTop: 6 }}>
-									Top Digits: <strong>{next1.top3_digits.join(" · ")}</strong>
-								</p>
+								<div className="wg-digit-pills" aria-label="Top predicted digits">
+									{next1.top3_digits.map((d) => (
+										<span key={d} className="wg-digit-pill wg-tabular">
+											#{d}
+										</span>
+									))}
+								</div>
 							)}
 						</div>
 						<div className="wg-card">
 							<div className="wg-kicker">Audited Size Hit Rate</div>
 							<div className="wg-metric">{(sc.size_accuracy_pct ?? 50.0).toFixed(1)}%</div>
-							<p className="wg-sub">{sc.total_audited ?? 0} Audited Settled Draws</p>
+							<p className="wg-sub wg-tabular">{sc.total_audited ?? 0} Audited Settled Draws</p>
+							<div className="wg-balance-wrap" aria-label={`Recent Big ${bigPct}% vs Small ${100 - bigPct}%`}>
+								<div className="wg-balance-labels wg-tabular">
+									<span>Big {bigRecent} ({bigPct}%)</span>
+									<span>Small {smallRecent} ({100 - bigPct}%)</span>
+								</div>
+								<div className="wg-balance-track">
+									<div className="wg-balance-big" style={{ width: `${bigPct}%` }} />
+								</div>
+							</div>
 						</div>
 						<div className="wg-card">
 							<div className="wg-kicker">Color / Top-3 Hit Rate</div>
@@ -360,6 +416,7 @@ export function LiveCommandHome({
 					</div>
 				</section>
 			)}
+			</div>
 
 			{privileged && (
 				<Suspense fallback={<div className="wg-card" style={{ marginTop: 16 }}>Loading privileged operator controls...</div>}>

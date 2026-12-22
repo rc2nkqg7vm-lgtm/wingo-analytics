@@ -65,17 +65,24 @@ class ParameterManager:
         self.db_path = Path(db_path).resolve() if db_path is not None else get_db_path()
         self._lock = threading.RLock()
         self._values: dict[tuple[str, str], Any] = {k: spec.default for k, spec in PARAMETER_SPECS.items()}
-        self._last_db_sig: Optional[tuple[int, int]] = None
+        self._last_db_sig: Optional[tuple[int, int, int, int]] = None
         self._load_latest_from_db()
+
+    def _compute_db_sig(self) -> Optional[tuple[int, int, int, int]]:
+        try:
+            st = self.db_path.stat()
+            wal_path = self.db_path.with_suffix(self.db_path.suffix + ".wal")
+            if wal_path.exists():
+                wst = wal_path.stat()
+                return (int(st.st_mtime_ns), int(st.st_size), int(wst.st_mtime_ns), int(wst.st_size))
+            return (int(st.st_mtime_ns), int(st.st_size), 0, 0)
+        except OSError:
+            return None
 
     def _load_latest_from_db(self) -> None:
         if not self.db_path.exists():
             return
-        try:
-            st = self.db_path.stat()
-            sig = (int(st.st_mtime_ns), int(st.st_size))
-        except OSError:
-            sig = None
+        sig = self._compute_db_sig()
         try:
             with scoped_connection(self.db_path, read_only=True, timeout=3.0) as conn:
                 row = conn.execute(
@@ -100,13 +107,11 @@ class ParameterManager:
             pass
 
     def refresh_if_stale(self) -> None:
-        """Reload parameter overrides from DuckDB if the database file changed."""
+        """Reload parameter overrides from DuckDB if the database or its WAL file changed."""
         if not self.db_path.exists():
             return
-        try:
-            st = self.db_path.stat()
-            sig = (int(st.st_mtime_ns), int(st.st_size))
-        except OSError:
+        sig = self._compute_db_sig()
+        if sig is None:
             return
         with self._lock:
             if sig == self._last_db_sig:

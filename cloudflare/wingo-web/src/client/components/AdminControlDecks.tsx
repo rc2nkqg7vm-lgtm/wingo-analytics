@@ -78,8 +78,19 @@ export default function AdminControlDecks({ section, roleLabel }: AdminControlDe
 				setAlerts(aData.alerts || []);
 			}
 			if (pmRes.ok) {
-				const pData = (await pmRes.json()) as { values?: { mlops?: { auto_train_live?: boolean } } };
-				if (typeof pData.values?.mlops?.auto_train_live === "boolean") {
+				const pData = (await pmRes.json()) as {
+					values?:
+						| Array<{ group?: string; key?: string; value?: unknown }>
+						| { mlops?: { auto_train_live?: boolean } };
+				};
+				if (Array.isArray(pData.values)) {
+					const row = pData.values.find(
+						(item) => item.group === "mlops" && item.key === "auto_train_live",
+					);
+					if (row && typeof row.value === "boolean") {
+						setAutoLearn(row.value);
+					}
+				} else if (typeof pData.values?.mlops?.auto_train_live === "boolean") {
 					setAutoLearn(pData.values.mlops.auto_train_live);
 				}
 			}

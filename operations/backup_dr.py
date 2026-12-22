@@ -64,27 +64,24 @@ class BackupDRManager:
             raise FileNotFoundError(f"DuckDB file does not exist: {self.db_path}")
         self.backup_root.mkdir(parents=True, exist_ok=True)
 
-        # Flush WAL prior to snapshot
-        checkpoint_db(self.db_path)
+        from database.connection import ipc_lock
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         backup_id = f"bkp_{ts}_{uuid.uuid4().hex[:6]}"
         snap_dir = self.backup_root / backup_id
         snap_dir.mkdir(parents=True, exist_ok=True)
 
-        # Copy DuckDB snapshot cleanly (try file copy first; fallback to table export if OS lock prevents direct read)
+        # Hold advisory lock across checkpoint + consistent copy (no silent unlocked fallback)
         dest_db = snap_dir / self.db_path.name
         records_count = 0
-        try:
+        with ipc_lock(self.db_path, timeout=15.0):
+            checkpoint_db(self.db_path)
             with scoped_connection(self.db_path, read_only=True, timeout=8.0) as conn:
                 try:
                     row = conn.execute("SELECT COUNT(*) FROM records").fetchone()
                     records_count = int(row[0]) if row else 0
                 except Exception:
                     records_count = 0
-            shutil.copy2(self.db_path, dest_db)
-        except Exception:
-            # Export fallback inside read_only or checkpoint-free copy
             shutil.copy2(self.db_path, dest_db)
 
         files_meta: list[dict[str, Any]] = [

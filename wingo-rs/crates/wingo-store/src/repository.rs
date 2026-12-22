@@ -320,7 +320,7 @@ pub fn load_records(
             return Ok(Vec::new());
         }
 
-        let sql = if channel_id.is_some() {
+        let base_sql = if channel_id.is_some() {
             "SELECT channel_id, period, CAST(event_time_utc AS VARCHAR), number, big_small, colors, import_id
              FROM records WHERE channel_id = ?"
         } else {
@@ -342,6 +342,16 @@ pub fn load_records(
                 "SELECT channel_id, period, CAST(event_time_utc AS VARCHAR), number, big_small, colors, import_id
                  FROM records"
             }
+        };
+        let owned_sql;
+        let sql = if let Some(lim) = limit {
+            owned_sql = format!(
+                "{base_sql} ORDER BY LENGTH(period) DESC, period DESC LIMIT {}",
+                lim.max(1)
+            );
+            owned_sql.as_str()
+        } else {
+            base_sql
         };
 
         let mut stmt = conn.prepare(sql)?;
