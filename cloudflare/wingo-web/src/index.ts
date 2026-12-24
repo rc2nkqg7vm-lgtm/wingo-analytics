@@ -1090,12 +1090,14 @@ async function handleRequest(request: Request, env: Env, correlationId: string):
 		const ctype = assetRes.headers.get("Content-Type") || "";
 		if (ctype.includes("text/html")) {
 			const html = await assetRes.text();
-			const enrichedBootstrap = kvEntry.value
-				? enrichPublicSnapshotWithFreshness(
-						kvEntry.value,
-						computeSnapshotFreshness(kvEntry.value, kvEntry.metadata),
-					)
-				: null;
+			const injectBootstrap = !path.startsWith("/specs/");
+			const enrichedBootstrap =
+				injectBootstrap && kvEntry.value
+					? enrichPublicSnapshotWithFreshness(
+							kvEntry.value,
+							computeSnapshotFreshness(kvEntry.value, kvEntry.metadata),
+						)
+					: null;
 			const bootstrapJson = serializeBootstrapJson(enrichedBootstrap);
 			const bootstrapTag = bootstrapJson
 				? `<script id="wingo-bootstrap" type="application/json" nonce="${nonce}">${bootstrapJson}</script>`

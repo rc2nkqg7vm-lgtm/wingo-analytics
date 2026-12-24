@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Hairline — Signal Ring</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #fafafa;
+    --paper: #ffffff;
+    --ink: #171717;
+    --sil: #737373;
+    --faint: #d4d4d4;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .bench {
+    width: 100%;
+    max-width: 720px;
+    background: var(--paper);
+    border: 1px solid rgba(23, 23, 23, 0.1);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+  .stage {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  svg#hl {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 20px;
+    border-top: 1px solid rgba(23, 23, 23, 0.08);
+    font-size: 13px;
+  }
+  .read {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  button {
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(23, 23, 23, 0.18);
+    background: var(--paper);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  button.active { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  input[type="range"] { width: 96px; accent-color: #171717; }
+  .caption {
+    max-width: 720px;
+    width: 100%;
+    margin-top: 10px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #525252;
+  }
+</style>
+</head>
+<body>
+<div class="bench">
+  <div class="stage" id="stage">
+    <svg id="hl" viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Isometric line figure of stacked rounded signal rings that answer the pointer"></svg>
+  </div>
+  <div class="meta">
+    <div class="read" id="read">rest · phase 0.00 · layers 5</div>
+    <div class="controls">
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#525252">
+        Spread
+        <input id="intensity" type="range" min="10" max="36" step="1" value="22" aria-label="Layer spread" />
+      </label>
+      <button id="tourBtn" type="button">Play tour</button>
+    </div>
+  </div>
+</div>
+<div class="caption">
+  <span>signal-ring — concentric isometric rounded solids rebuilt from the 30-second countdown mark.</span>
+  <span>move pointer across stage</span>
+</div>
+<script>
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("hl");
+  const stage = document.getElementById("stage");
+  const read = document.getElementById("read");
+  const intensityEl = document.getElementById("intensity");
+  const tourBtn = document.getElementById("tourBtn");
+
+  // Isometric projection helper (30° classic)
+  const COS = Math.cos(Math.PI / 6);
+  const SIN = Math.sin(Math.PI / 6);
+  function iso(x, y, z) {
+    return [320 + (x - y) * COS, 224 + (x + y) * SIN - z];
+  }
+
+  function ringPath(rx, ry, z, segments, gapStart, gapLen) {
+    let d = "";
+    const steps = segments || 48;
+    const end = gapLen ? Math.PI * 2 - gapLen : Math.PI * 2;
+    for (let i = 0; i <= steps; i += 1) {
+      const a = (gapStart || 0) + (i / steps) * end;
+      const p = iso(Math.cos(a) * rx, Math.sin(a) * ry, z);
+      d += (i === 0 ? "M " : " L ") + p[0].toFixed(2) + " " + p[1].toFixed(2);
+    }
+    if (!gapLen) d += " Z";
+    return d;
+  }
+
+  const N = 5;
+  const radii = [118, 96, 74, 52, 28];
+  const thicknesses = [9, 8, 8, 7, 11];
+  const restOffsets = [0, 2, 4, 6, 9];
+  const layers = radii.map((r, i) => {
+    const g = document.createElementNS(NS, "g");
+    const wall = document.createElementNS(NS, "path");
+    const top = document.createElementNS(NS, "path");
+    const crease = document.createElementNS(NS, "path");
+    wall.setAttribute("fill", "#ffffff");
+    wall.setAttribute("stroke", "#737373");
+    wall.setAttribute("stroke-width", "1.15");
+    wall.setAttribute("stroke-linejoin", "round");
+    top.setAttribute("fill", "#ffffff");
+    top.setAttribute("stroke", "#737373");
+    top.setAttribute("stroke-width", "1.15");
+    crease.setAttribute("fill", "none");
+    crease.setAttribute("stroke", "#d4d4d4");
+    crease.setAttribute("stroke-width", "0.9");
+    g.appendChild(wall);
+    g.appendChild(top);
+    g.appendChild(crease);
+    svg.appendChild(g);
+    return { g, wall, top, crease, r, th: thicknesses[i], z: restOffsets[i], vz: 0, rot: i * 0.35, vrot: 0, hi: false };
+  });
+
+  // Base shadow ellipse
+  const baseEllipse = document.createElementNS(NS, "path");
+  baseEllipse.setAttribute("fill", "none");
+  baseEllipse.setAttribute("stroke", "#e5e5e5");
+  baseEllipse.setAttribute("stroke-width", "1");
+  baseEllipse.setAttribute("stroke-dasharray", "3 4");
+  baseEllipse.setAttribute("d", ringPath(128, 128, -22, 48, 0, 0));
+  svg.insertBefore(baseEllipse, svg.firstChild);
+
+  const TOUR = [
+    [220, 175],
+    [410, 185],
+    [320, 120],
+    [320, 260],
+  ];
+  let tourActive = new URLSearchParams(window.location.search).get("play") === "1";
+  let tourT = 0;
+  let pointer = null; // { x, y } in viewBox coords
+  let spread = Number(intensityEl.value);
+
+  function updateReadout(activeIdx, pt) {
+    if (!pt) {
+      read.textContent = `rest · spread ${spread} · layers ${N}`;
+      return;
+    }
+    const phase = Math.max(0, Math.min(1, (pt.x - 160) / 320));
+    const names = ["outer frame", "history band", "model ring", "calibration disc", "next-1 core"];
+    read.textContent = `${names[activeIdx] || "ring"} · phase ${phase.toFixed(2)} · z ${layers[activeIdx].z.toFixed(1)}`;
+  }
+
+  function pointerFromEvent(ev) {
+    const rect = stage.getBoundingClientRect();
+    return {
+      x: ((ev.clientX - rect.left) / rect.width) * 640,
+      y: ((ev.clientY - rect.top) / rect.height) * 400,
+    };
+  }
+  stage.addEventListener("pointermove", (ev) => {
+    tourActive = false;
+    tourBtn.classList.remove("active");
+    tourBtn.textContent = "Play tour";
+    pointer = pointerFromEvent(ev);
+  });
+  stage.addEventListener("pointerleave", () => {
+    if (!tourActive) pointer = null;
+  });
+  intensityEl.addEventListener("input", () => {
+    spread = Number(intensityEl.value);
+  });
+  tourBtn.addEventListener("click", () => {
+    tourActive = !tourActive;
+    tourT = 0;
+    tourBtn.classList.toggle("active", tourActive);
+    tourBtn.textContent = tourActive ? "Stop tour" : "Play tour";
+    if (!tourActive) pointer = null;
+  });
+
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let lastTs = performance.now();
+
+  function tick(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+
+    if (tourActive && !reduced) {
+      tourT += dt * 0.55;
+      const seg = Math.floor(tourT) % (TOUR.length + 1);
+      if (seg === TOUR.length) {
+        pointer = null;
+      } else {
+        const next = TOUR[(seg + 1) % TOUR.length];
+        const frac = tourT - Math.floor(tourT);
+        const s = frac * frac * (3 - 2 * frac);
+        pointer = {
+          x: TOUR[seg][0] + (next[0] - TOUR[seg][0]) * s,
+          y: TOUR[seg][1] + (next[1] - TOUR[seg][1]) * s,
+        };
+      }
+    }
+
+    // Rule 01: Hit-test against REST pose, never moving pose
+    let focusIdx = -1;
+    if (pointer) {
+      const dx = (pointer.x - 320) / COS;
+      const dy = (pointer.y - 224) / SIN;
+      const dist = Math.hypot((dx + dy) * 0.5, (dy - dx) * 0.5);
+      let best = Infinity;
+      radii.forEach((r, idx) => {
+        const d = Math.abs(dist - r);
+        if (d < best) { best = d; focusIdx = idx; }
+      });
+    }
+
+    layers.forEach((L, i) => {
+      let targetZ = restOffsets[i] + i * (spread * 0.25);
+      let targetRot = i * 0.35;
+      L.hi = false;
+      if (pointer && focusIdx >= 0) {
+        const dIdx = Math.abs(i - focusIdx);
+        const lift = Math.max(0, 1 - dIdx * 0.35) * spread * 1.15;
+        targetZ = restOffsets[i] + i * (spread * 0.45) + lift;
+        targetRot = i * 0.35 + ((pointer.x - 320) / 320) * (0.28 + i * 0.08);
+        L.hi = i === focusIdx;
+      }
+      if (reduced) {
+        L.z = targetZ;
+        L.rot = targetRot;
+      } else {
+        // Damped spring
+        const k = 110, damp = 14;
+        L.vz += ((targetZ - L.z) * k - L.vz * damp) * dt;
+        L.z += L.vz * dt;
+        L.vrot += ((targetRot - L.rot) * 80 - L.vrot * 12) * dt;
+        L.rot += L.vrot * dt;
+      }
+
+      // Draw cylinder side wall (front silhouette) + rounded top ring
+      const botPts = [];
+      const topPts = [];
+      const steps = 40;
+      for (let s = 0; s <= steps; s += 1) {
+        const a = (s / steps) * Math.PI * 2;
+        const pT = iso(Math.cos(a) * L.r, Math.sin(a) * L.r, L.z);
+        const pB = iso(Math.cos(a) * L.r, Math.sin(a) * L.r, L.z - L.th);
+        topPts.push(pT);
+        botPts.push(pB);
+      }
+      // Front-facing half runs roughly between angle -pi/4 and +3pi/4 in iso coords
+      let minIdx = 0, maxIdx = 0;
+      for (let s = 0; s < topPts.length; s += 1) {
+        if (topPts[s][0] < topPts[minIdx][0]) minIdx = s;
+        if (topPts[s][0] > topPts[maxIdx][0]) maxIdx = s;
+      }
+      const fwd = [];
+      for (let s = minIdx; s !== maxIdx; s = (s + 1) % steps) fwd.push(s);
+      fwd.push(maxIdx);
+      const rev = fwd.slice().reverse();
+      const wallD =
+        "M " + topPts[fwd[0]][0].toFixed(2) + " " + topPts[fwd[0]][1].toFixed(2) +
+        fwd.map((i) => " L " + topPts[i][0].toFixed(2) + " " + topPts[i][1].toFixed(2)).join("") +
+        rev.map((i) => " L " + botPts[i][0].toFixed(2) + " " + botPts[i][1].toFixed(2)).join("") + " Z";
+      L.wall.setAttribute("d", wallD);
+
+      const strokeCol = L.hi ? "#171717" : "#737373";
+      const sw = L.hi ? "1.65" : "1.1";
+      L.wall.setAttribute("stroke", strokeCol);
+      L.wall.setAttribute("stroke-width", sw);
+
+      L.top.setAttribute("d", ringPath(L.r, L.r, L.z, 48, 0, 0));
+      L.top.setAttribute("stroke", strokeCol);
+      L.top.setAttribute("stroke-width", sw);
+
+      // Single crease arc indicating roundness & rotation phase (rule 09)
+      const gap = i === 4 ? 0.5 : 1.05;
+      L.crease.setAttribute("d", ringPath(L.r - 8, L.r - 8, L.z, 36, L.rot, gap));
+      L.crease.setAttribute("stroke", L.hi ? "#171717" : "#d4d4d4");
+      L.crease.setAttribute("stroke-width", L.hi ? "1.15" : "0.85");
+    });
+
+    updateReadout(focusIdx >= 0 ? focusIdx : 0, pointer);
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

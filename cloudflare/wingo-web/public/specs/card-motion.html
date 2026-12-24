@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>UI-CARD-001 — Dimensional Motion Film</title>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #ffffff;
+    --ink: #111111;
+    --ink-2: #555555;
+    --rule: #d4d4d4;
+    --font: Arimo, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font); }
+  body { display: flex; flex-direction: column; }
+  .stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    overflow: hidden;
+  }
+  svg#film {
+    width: 100%;
+    height: 100%;
+    max-width: 1440px;
+    max-height: calc(100vh - 88px);
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--rule);
+    background: var(--paper);
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  button {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--ink);
+    background: var(--paper);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  button.primary { background: var(--ink); color: var(--paper); }
+  input[type="range"] { flex: 1 1 auto; accent-color: #111111; }
+  .beat { min-width: 180px; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; }
+  .dw-cam { transform-origin: 0 0; will-change: transform; }
+  .dtext { font-family: var(--mono); font-size: 11px; fill: #111111; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+  .slabel { font-family: var(--font); font-size: 9px; letter-spacing: 0.07em; text-transform: uppercase; fill: #444444; }
+  .vtitle { font-family: var(--font); font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; fill: #111111; font-weight: 600; }
+  .vsub { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.04em; text-transform: uppercase; fill: #555555; }
+  .stroke-draw { fill: none; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <svg id="film" viewBox="0 0 1920 1080" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="11-second monochrome dimensional drawing motion film">
+    <defs>
+      <pattern id="mhatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="8" stroke="#888888" stroke-width="0.8" />
+      </pattern>
+    </defs>
+    <g id="cam" class="dw-cam"></g>
+  </svg>
+</div>
+<div class="controls">
+  <button id="playBtn" class="primary" type="button">Pause</button>
+  <button id="replayBtn" type="button">Replay</button>
+  <input id="scrub" type="range" min="0" max="11" step="0.01" value="0" aria-label="Timeline scrubber (seconds)" />
+  <span id="timeLbl">0.00 / 11.00s</span>
+  <span id="beatLbl" class="beat">Header close-up</span>
+</div>
+<script>
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  const DURATION = 11.0;
+  const cam = document.getElementById("cam");
+  const playBtn = document.getElementById("playBtn");
+  const replayBtn = document.getElementById("replayBtn");
+  const scrub = document.getElementById("scrub");
+  const timeLbl = document.getElementById("timeLbl");
+  const beatLbl = document.getElementById("beatLbl");
+
+  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const eo = (p) => 1 - Math.pow(1 - p, 3);
+  const eio = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+  const seg = (t, a, b) => clamp01((t - a) / Math.max(0.0001, b - a));
+
+  const reg = []; // { el, kind: 'd'|'f', a, b, hasFill }
+  const morphs = []; // { g, fills, zTarget, start, dur }
+  let curStart = 0, curStagger = 0, curDur = 0.6, curIdx = 0;
+  function at(start, stagger, dur) { curStart = start; curStagger = stagger; curDur = dur; curIdx = 0; }
+
+  function mk(tag, attrs, kind, parent, hasFill) {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, String(v));
+    const a = curStart + curIdx * curStagger;
+    curIdx += 1;
+    if (kind === "d") {
+      node.setAttribute("pathLength", "1");
+      node.style.strokeDasharray = "1 2";
+      node.style.strokeDashoffset = "1";
+      if (hasFill) node.style.fillOpacity = "0";
+    } else if (kind === "f") {
+      node.style.opacity = "0";
+    }
+    (parent || cam).appendChild(node);
+    reg.push({ el: node, kind, a, b: a + curDur, hasFill: Boolean(hasFill) });
+    return node;
+  }
+  function mTxt(x, y, s, cls, extra, parent) {
+    const n = mk("text", Object.assign({ x, y, class: cls || "slabel" }, extra || {}), "f", parent);
+    n.textContent = s;
+    return n;
+  }
+
+  // Sheet border (draws late in pull-back)
+  at(7.3, 0.05, 0.85);
+  mk("rect", { x: 110, y: 40, width: 1700, height: 1000, rx: 14, fill: "none", stroke: "#111111", "stroke-width": 1.2 }, "d");
+
+  // Plan view geometry
+  const PX = 640, PY = 200, PW = 560, PH = 290;
+  at(0.15, 0.14, 0.85);
+  mk("rect", { x: PX, y: PY, width: PW, height: PH, rx: 16, fill: "#ffffff", stroke: "#111111", "stroke-width": 1.6 }, "d", cam, true);
+  mk("rect", { x: PX + 20, y: PY + 20, width: 32, height: 32, rx: 16, fill: "#f4f4f4", stroke: "#111111", "stroke-width": 1.1 }, "d", cam, true);
+  mk("line", { x1: PX + 27, y1: PY + 27, x2: PX + 45, y2: PY + 45, stroke: "#444444", "stroke-width": 0.9 }, "d");
+  mk("line", { x1: PX + 45, y1: PY + 27, x2: PX + 27, y2: PY + 45, stroke: "#444444", "stroke-width": 0.9 }, "d");
+  mk("rect", { x: PX + 64, y: PY + 20, width: 332, height: 32, rx: 6, fill: "#f4f4f4", stroke: "#444444", "stroke-dasharray": "4 3", "stroke-width": 0.9 }, "f");
+  mk("line", { x1: PX, y1: PY + 72, x2: PX + PW, y2: PY + 72, stroke: "#777777", "stroke-dasharray": "9 4", "stroke-width": 0.7 }, "f");
+
+  at(1.1, 0.08, 0.55);
+  mTxt(PX + 76, PY + 39, "TITLE SLOT · FLEX");
+  mk("line", { x1: PX, y1: PY - 20, x2: PX + 20, y2: PY - 20, stroke: "#111111", "stroke-width": 0.7 }, "d");
+  mTxt(PX + 10, PY - 26, "S1=20", "dtext", { "text-anchor": "middle" });
+  mk("line", { x1: PX - 22, y1: PY, x2: PX - 22, y2: PY + 72, stroke: "#111111", "stroke-width": 0.7 }, "d");
+  mTxt(PX - 30, PY + 40, "H1=72", "dtext", { "text-anchor": "end" });
+  mTxt(PX + 36, PY + 65, "Z1=32", "dtext", { "text-anchor": "middle" });
+
+  // Rest of plan during pullback (2.2 - 4.0)
+  at(2.3, 0.09, 0.65);
+  mk("rect", { x: PX + 412, y: PY + 20, width: 128, height: 32, rx: 8, fill: "#e6e6e6", stroke: "#111111", "stroke-width": 1.0 }, "d", cam, true);
+  mTxt(PX + 476, PY + 39, "TRAIL · HUG", "slabel", { "text-anchor": "middle", fill: "#111111" });
+  mk("rect", { x: PX + 20, y: PY + 88, width: PW - 40, height: 132, rx: 11, fill: "#f4f4f4", stroke: "#444444", "stroke-width": 0.9 }, "d", cam, true);
+  mk("rect", { x: PX + 36, y: PY + 104, width: PW - 72, height: 24, rx: 4, fill: "none", stroke: "#555555", "stroke-dasharray": "4 3", "stroke-width": 0.85 }, "f");
+  mk("rect", { x: PX + 36, y: PY + 140, width: 280, height: 36, rx: 4, fill: "none", stroke: "#555555", "stroke-dasharray": "4 3", "stroke-width": 0.85 }, "f");
+  mk("rect", { x: PX + 36, y: PY + 186, width: PW - 72, height: 18, rx: 4, fill: "none", stroke: "#555555", "stroke-dasharray": "4 3", "stroke-width": 0.85 }, "f");
+  mTxt(PX + 46, PY + 162, "VALUE SLOT · TABULAR");
+  mk("line", { x1: PX, y1: PY + 234, x2: PX + PW, y2: PY + 234, stroke: "#777777", "stroke-dasharray": "9 4", "stroke-width": 0.7 }, "f");
+  mk("rect", { x: PX + PW - 140, y: PY + 246, width: 120, height: 28, rx: 8, fill: "#e6e6e6", stroke: "#111111", "stroke-width": 1.0 }, "d", cam, true);
+  mTxt(PX + PW - 80, PY + 263, "ACTION · HUG", "slabel", { "text-anchor": "middle", fill: "#111111" });
+  at(3.1, 0.06, 0.55);
+  mk("line", { x1: PX, y1: PY - 44, x2: PX + PW, y2: PY - 44, stroke: "#111111", "stroke-width": 0.7 }, "d");
+  mTxt(PX + PW / 2, PY - 52, "W = 220–560 (FLEX)", "dtext", { "text-anchor": "middle" });
+  mTxt(PX, PY - 78, "PLAN VIEW — PRIMARY CARD", "vtitle");
+  mTxt(PX, PY - 63, "SCALE 1:1 · UI-CARD-001", "vsub");
+  mk("line", { x1: PX + PW / 2, y1: PY - 24, x2: PX + PW / 2, y2: PY + PH + 24, stroke: "#999999", "stroke-dasharray": "12 3 2 3", "stroke-width": 0.6 }, "f");
+
+  // Exploded axonometric morph groups (4.2 - 7.2)
+  const layerSpecs = [
+    { z: 0, fill: "#fafafa", stroke: "#777777", dash: "8 4", label: "L0 · VIEWPORT [TBD]", start: 4.3 },
+    { z: 42, fill: "url(#mhatch)", stroke: "#333333", dash: "6 2 1.5 2", label: "L1 · SHADOW ENVELOPE", start: 4.55 },
+    { z: 86, fill: "#ffffff", stroke: "#111111", dash: "", label: "L2 · CONTAINER B=1 R1=16", start: 4.8 },
+    { z: 128, fill: "#f4f4f4", stroke: "#333333", dash: "", label: "L3 · INSET WELL R2=11", start: 5.05 },
+    { z: 170, fill: "#e6e6e6", stroke: "#111111", dash: "", label: "L4 · SLOTS & CONTROLS", start: 5.3 },
+  ];
+  layerSpecs.forEach((L) => {
+    const g = document.createElementNS(NS, "g");
+    cam.appendChild(g);
+    const r = document.createElementNS(NS, "rect");
+    r.setAttribute("x", "0"); r.setAttribute("y", "0"); r.setAttribute("width", "320"); r.setAttribute("height", "168");
+    r.setAttribute("rx", "14"); r.setAttribute("fill", L.fill); r.setAttribute("stroke", L.stroke); r.setAttribute("stroke-width", "1.3");
+    if (L.dash) r.setAttribute("stroke-dasharray", L.dash);
+    r.style.vectorEffect = "non-scaling-stroke";
+    g.appendChild(r);
+    const fills = [r];
+    if (L.z === 170) {
+      const b1 = document.createElementNS(NS, "rect");
+      b1.setAttribute("x", "20"); b1.setAttribute("y", "20"); b1.setAttribute("width", "170"); b1.setAttribute("height", "32"); b1.setAttribute("rx", "6");
+      b1.setAttribute("fill", "#ffffff"); b1.setAttribute("stroke", "#111111"); b1.setAttribute("stroke-width", "0.9"); b1.style.vectorEffect = "non-scaling-stroke";
+      g.appendChild(b1); fills.push(b1);
+      const b2 = document.createElementNS(NS, "rect");
+      b2.setAttribute("x", "210"); b2.setAttribute("y", "20"); b2.setAttribute("width", "90"); b2.setAttribute("height", "32"); b2.setAttribute("rx", "8");
+      b2.setAttribute("fill", "#d8d8d8"); b2.setAttribute("stroke", "#111111"); b2.setAttribute("stroke-width", "0.9"); b2.style.vectorEffect = "non-scaling-stroke";
+      g.appendChild(b2); fills.push(b2);
+    }
+    morphs.push({ g, fills, zTarget: L.z, start: L.start, dur: 1.25 });
+    at(L.start + 0.65, 0.05, 0.45);
+    const ly = 835 - L.z + 30;
+    mk("line", { x1: 278, y1: ly, x2: 332, y2: ly, stroke: "#111111", "stroke-width": 0.7 }, "d");
+    mTxt(270, ly + 3.5, L.label, "slabel", { "text-anchor": "end", fill: "#111111" });
+  });
+
+  // Full sheet details & tables (7.5 - 9.2)
+  at(7.5, 0.05, 0.5);
+  mTxt(160, 100, "GENERAL NOTES", "vtitle");
+  mTxt(160, 124, "[1] B=1 BORDER · [2] LEAD · [3] HUG · [4] R2=R1−B−S6", "slabel");
+  mTxt(160, 144, "[5] ENVELOPE E1/E2/E3 = 12/16/20 · [TBD] V1 MARGIN", "slabel");
+  mTxt(160, 560, "EXPLODED AXONOMETRIC", "vtitle");
+  mTxt(160, 576, "STROKES FIRST · FILLS +0.55S", "vsub");
+
+  // Nested corner detail bottom center
+  at(7.7, 0.08, 0.55);
+  mTxt(740, 620, "DETAIL A — NESTED CORNER", "vtitle");
+  mk("path", { d: "M 760 800 A 64 64 0 0 1 824 736 L 940 736 L 940 860 L 760 860 Z", fill: "#ffffff", stroke: "#111111", "stroke-width": 1.6 }, "d", cam, true);
+  mk("path", { d: "M 780 800 A 44 44 0 0 1 824 756 L 940 756 L 940 860 L 780 860 Z", fill: "#f4f4f4", stroke: "#444444", "stroke-width": 1.0 }, "d", cam, true);
+  mTxt(736, 742, "R1=16", "dtext", { "text-anchor": "end" });
+  mTxt(736, 772, "R2=11", "dtext", { "text-anchor": "end" });
+
+  // Variable table right
+  at(7.9, 0.04, 0.45);
+  mTxt(1420, 120, "VARIABLES", "vtitle");
+  const rows = [
+    ["W", "card-w", "220–560"],
+    ["S1", "card-pad", "20"],
+    ["S6", "inset", "4"],
+    ["B", "border", "1"],
+    ["H1", "header-min", "2·S1+H3 = 72"],
+    ["R1", "r-outer", "16"],
+    ["R2", "r-inner", "R1−B−S6 = 11"],
+    ["E1/E3", "env", "12 / 20"],
+    ["V1", "vp-margin", "[TBD]"],
+  ];
+  rows.forEach((r, idx) => {
+    const ry = 140 + idx * 28;
+    mk("rect", { x: 1420, y: ry, width: 320, height: 28, fill: "#ffffff", stroke: "#111111", "stroke-width": 0.65 }, "d", cam, true);
+    mTxt(1430, ry + 17.5, r[0], "dtext", { "font-weight": 600 });
+    mTxt(1500, ry + 17.5, r[1], "slabel");
+    mTxt(1620, ry + 17.5, r[2], "dtext");
+  });
+
+  // Camera keyframes (log zoom)
+  const CAM_KEYS = [
+    { t: 0.0, cx: 740, cy: 260, z: 3.1 },
+    { t: 2.3, cx: 760, cy: 265, z: 2.9 },
+    { t: 4.1, cx: 920, cy: 330, z: 1.55 },
+    { t: 5.8, cx: 470, cy: 690, z: 1.38 },
+    { t: 7.2, cx: 485, cy: 695, z: 1.32 },
+    { t: 9.2, cx: 960, cy: 540, z: 1.0 },
+    { t: 11.0, cx: 960, cy: 540, z: 0.99 },
+  ];
+
+  function sampleCam(t) {
+    let i = 0;
+    while (i < CAM_KEYS.length - 2 && t > CAM_KEYS[i + 1].t) i += 1;
+    const k0 = CAM_KEYS[i], k1 = CAM_KEYS[i + 1];
+    const p = eio(seg(t, k0.t, k1.t));
+    const cx = lerp(k0.cx, k1.cx, p);
+    const cy = lerp(k0.cy, k1.cy, p);
+    const z = Math.exp(lerp(Math.log(k0.z), Math.log(k1.z), p));
+    return { cx, cy, z };
+  }
+
+  function beatName(t) {
+    if (t < 2.3) return "Header close-up";
+    if (t < 4.2) return "Pull back to plan";
+    if (t < 7.2) return "Exploded layers lift";
+    if (t < 9.2) return "Resolve full sheet";
+    return "Hold";
+  }
+
+  // Pure render(t)
+  function render(t) {
+    const tc = Math.max(0, Math.min(DURATION, t));
+    const c = sampleCam(tc);
+    cam.setAttribute("transform", `translate(${(960 - c.cx * c.z).toFixed(2)} ${(540 - c.cy * c.z).toFixed(2)}) scale(${c.z.toFixed(4)})`);
+
+    for (let i = 0; i < reg.length; i += 1) {
+      const it = reg[i];
+      const p = clamp01((tc - it.a) / Math.max(0.0001, it.b - it.a));
+      if (it.kind === "d") {
+        it.el.style.strokeDashoffset = (1 - eio(p)).toFixed(4);
+        if (it.hasFill) it.el.style.fillOpacity = eo(seg(p, 0.55, 1.0)).toFixed(4);
+      } else {
+        it.el.style.opacity = eo(p).toFixed(4);
+      }
+    }
+
+    const flat = [0.62, 0, 0, 0.62, PX, PY];
+    const iso = [0.94 * 0.62, 0.17 * 0.62, -0.34 * 0.62, 0.47 * 0.62, 340, 800];
+    for (let i = 0; i < morphs.length; i += 1) {
+      const m = morphs[i];
+      const p = eio(seg(tc, m.start, m.start + m.dur));
+      const strokeVis = eo(seg(tc, m.start - 0.1, m.start + 0.35));
+      const fillVis = eo(seg(tc, m.start + 0.55, m.start + 1.2));
+      const a = lerp(flat[0], iso[0], p);
+      const b = lerp(flat[1], iso[1], p);
+      const cc = lerp(flat[2], iso[2], p);
+      const d = lerp(flat[3], iso[3], p);
+      const e = lerp(flat[4], iso[4], p);
+      const f = lerp(flat[5], iso[5] - m.zTarget, p);
+      m.g.setAttribute("transform", `matrix(${a.toFixed(4)} ${b.toFixed(4)} ${cc.toFixed(4)} ${d.toFixed(4)} ${e.toFixed(2)} ${f.toFixed(2)})`);
+      m.g.style.opacity = strokeVis.toFixed(4);
+      for (let j = 0; j < m.fills.length; j += 1) {
+        m.fills[j].style.fillOpacity = fillVis.toFixed(4);
+      }
+    }
+
+    scrub.value = tc.toFixed(2);
+    timeLbl.textContent = `${tc.toFixed(2)} / ${DURATION.toFixed(2)}s`;
+    beatLbl.textContent = beatName(tc);
+  }
+
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let playing = !reduced;
+  let curT = reduced ? DURATION : 0;
+  let lastTs = performance.now();
+
+  function tick(now) {
+    const dt = (now - lastTs) / 1000;
+    lastTs = now;
+    if (playing) {
+      curT += dt;
+      if (curT >= DURATION) {
+        curT = DURATION;
+        playing = false;
+        playBtn.textContent = "Play";
+      }
+    }
+    render(curT);
+    requestAnimationFrame(tick);
+  }
+
+  playBtn.textContent = playing ? "Pause" : "Play";
+  playBtn.addEventListener("click", () => {
+    if (curT >= DURATION) curT = 0;
+    playing = !playing;
+    playBtn.textContent = playing ? "Pause" : "Play";
+  });
+  replayBtn.addEventListener("click", () => {
+    curT = 0;
+    playing = true;
+    playBtn.textContent = "Pause";
+  });
+  scrub.addEventListener("input", () => {
+    curT = Number(scrub.value);
+    playing = false;
+    playBtn.textContent = "Play";
+    render(curT);
+  });
+
+  render(curT);
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

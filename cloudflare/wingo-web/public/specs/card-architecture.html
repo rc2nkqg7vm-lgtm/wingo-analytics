@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>UI-CARD-001 — Dimensional Reference Sheet</title>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #ffffff;
+    --ink: #111111;
+    --ink-2: #444444;
+    --ink-3: #777777;
+    --rule: #c8c8c8;
+    --fill-lo: #f4f4f4;
+    --fill-mid: #e6e6e6;
+    --fill-hi: #d8d8d8;
+    --font: Arimo, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font);
+    padding: 20px;
+  }
+  .tb {
+    max-width: 1700px;
+    margin: 0 auto 14px;
+    border: 1.2px solid var(--ink);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+  .tb-grid {
+    display: grid;
+    grid-template-columns: 2.4fr 1fr 0.7fr 0.7fr 0.8fr 0.8fr 1fr;
+    border-bottom: 0.8px solid var(--ink);
+  }
+  .tb-cell {
+    padding: 10px 12px;
+    border-right: 0.8px solid var(--ink);
+    min-width: 0;
+  }
+  .tb-cell:last-child { border-right: 0; }
+  .tb-lbl {
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+    margin-bottom: 4px;
+  }
+  .tb-title {
+    font-size: 20px;
+    font-weight: 400;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    line-height: 1.1;
+  }
+  .tb-scope {
+    font-size: 10px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+    margin-top: 4px;
+  }
+  .tb-val {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    font-weight: 500;
+  }
+  .tb-notes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 24px;
+    padding: 10px 14px;
+    border-bottom: 0.8px solid var(--ink);
+    font-size: 10px;
+    line-height: 1.45;
+    color: var(--ink-2);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .tb-vars {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    font-size: 10px;
+  }
+  .tb-vars .tb-cell { padding: 8px 10px; }
+  .tb-vars .tb-val { text-transform: none; }
+  .sheet-wrap {
+    max-width: 1700px;
+    margin: 0 auto;
+    overflow-x: auto;
+  }
+  svg#sheet {
+    display: block;
+    width: 100%;
+    min-width: 1100px;
+    height: auto;
+    background: var(--paper);
+  }
+  .foot {
+    max-width: 1700px;
+    margin: 8px auto 0;
+    display: flex;
+    justify-content: space-between;
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  .obj { stroke: var(--ink); stroke-width: 1.6; fill: var(--paper); }
+  .obj-thin { stroke: var(--ink); stroke-width: 1.0; fill: var(--paper); }
+  .slot { stroke: var(--ink-2); stroke-width: 0.9; stroke-dasharray: 4 3; fill: var(--fill-lo); }
+  .hug { stroke: var(--ink); stroke-width: 1.0; fill: var(--fill-mid); }
+  .inset { stroke: var(--ink-2); stroke-width: 0.85; fill: var(--fill-lo); }
+  .hatch-shape { stroke: var(--ink); stroke-width: 0.8; }
+  .dim { stroke: var(--ink); stroke-width: 0.7; fill: none; }
+  .ext { stroke: var(--ink-2); stroke-width: 0.55; fill: none; }
+  .cl { stroke: var(--ink-3); stroke-width: 0.55; stroke-dasharray: 12 3 2 3; fill: none; }
+  .env { stroke: var(--ink-2); stroke-width: 0.7; stroke-dasharray: 8 3 1.5 3; fill: none; }
+  .reg { stroke: var(--ink-3); stroke-width: 0.6; stroke-dasharray: 9 4; fill: none; }
+  .dtext {
+    font-family: var(--mono);
+    font-size: 11px;
+    fill: var(--ink);
+    paint-order: stroke;
+    stroke: var(--paper);
+    stroke-width: 4px;
+    stroke-linejoin: round;
+  }
+  .slabel {
+    font-family: var(--font);
+    font-size: 9px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    fill: var(--ink-2);
+  }
+  .vtitle {
+    font-family: var(--font);
+    font-size: 12px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    fill: var(--ink);
+    font-weight: 600;
+  }
+  .vsub {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    fill: var(--ink-2);
+  }
+  .nbox-txt { font-family: var(--mono); font-size: 9.5px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
+  .tcell { font-family: var(--mono); font-size: 10px; fill: var(--ink); }
+  .thead { font-family: var(--font); font-size: 9.5px; letter-spacing: 0.07em; text-transform: uppercase; fill: var(--ink-2); }
+  @media (max-width: 900px) {
+    .tb-grid { grid-template-columns: repeat(2, 1fr); }
+    .tb-notes { grid-template-columns: 1fr; }
+    .tb-vars { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+
+<div class="tb" role="region" aria-label="Title Block">
+  <div class="tb-grid">
+    <div class="tb-cell">
+      <div class="tb-title">Signal Card &amp; Header Architecture</div>
+      <div class="tb-scope">Component geometry · slots, spacing, nested radii &amp; shadow envelope</div>
+    </div>
+    <div class="tb-cell"><div class="tb-lbl">Dwg No.</div><div class="tb-val">UI-CARD-001</div></div>
+    <div class="tb-cell"><div class="tb-lbl">Rev</div><div class="tb-val">A</div></div>
+    <div class="tb-cell"><div class="tb-lbl">Sheets</div><div class="tb-val">1 of 1</div></div>
+    <div class="tb-cell"><div class="tb-lbl">Units</div><div class="tb-val">CSS PX</div></div>
+    <div class="tb-cell"><div class="tb-lbl">Scale</div><div class="tb-val">NTS / 1:1</div></div>
+    <div class="tb-cell"><div class="tb-lbl">Source</div><div class="tb-val">styles.css</div></div>
+  </div>
+  <div class="tb-notes">
+    <div>
+      <strong>Notes: (unless otherwise specified)</strong><br />
+      1. Do not scale drawing directly; rely on variable codes and tables.<br />
+      2. All dimensions are CSS pixels measured from component stylesheet.<br />
+      3. Dashed boxes represent flexible slots, never fixed content widths.
+    </div>
+    <div>
+      4. Size terms: HUG (content-sized), FLEX (remaining space), FILL (parent width).<br />
+      5. Derived values show formulas (e.g. R2 = R1 − B − S6).<br />
+      6. Items marked [TBD] are schematic pending viewport specification. Monochrome only.
+    </div>
+  </div>
+  <div class="tb-vars">
+    <div class="tb-cell"><div class="tb-lbl">W · card-w</div><div class="tb-val">220–560 (flex)</div></div>
+    <div class="tb-cell"><div class="tb-lbl">H1 · header-min</div><div class="tb-val">2·S1 + H3 = 72</div></div>
+    <div class="tb-cell"><div class="tb-lbl">S1 · card-pad</div><div class="tb-val">20</div></div>
+    <div class="tb-cell"><div class="tb-lbl">B · border</div><div class="tb-val">1</div></div>
+    <div class="tb-cell"><div class="tb-lbl">R1 · r-outer</div><div class="tb-val">16</div></div>
+    <div class="tb-cell"><div class="tb-lbl">R2 · r-inner</div><div class="tb-val">R1−B−S6 = 11</div></div>
+    <div class="tb-cell"><div class="tb-lbl">E1/E2/E3 · env</div><div class="tb-val">12 / 16 / 20</div></div>
+  </div>
+</div>
+
+<div class="sheet-wrap">
+  <svg id="sheet" viewBox="0 0 1700 1060" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Monochrome dimensional drawing sheet for UI-CARD-001"></svg>
+</div>
+
+<div class="foot">
+  <span>2026-12-24 | UI Component Reference</span>
+  <span>UI-CARD-001, Architecture | 1</span>
+</div>
+
+<script>
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("sheet");
+  function el(tag, attrs, parent) {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      node.setAttribute(k, String(v));
+    }
+    (parent || svg).appendChild(node);
+    return node;
+  }
+  function txt(x, y, s, cls, attrs, parent) {
+    const t = el("text", Object.assign({ x, y, class: cls || "slabel" }, attrs || {}), parent);
+    t.textContent = s;
+    return t;
+  }
+
+  // Defs: arrow markers + 45 deg monochrome hatch
+  const defs = el("defs");
+  const m = el("marker", { id: "arr", viewBox: "0 0 8 8", refX: "7", refY: "4", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+  el("path", { d: "M 0 1 L 8 4 L 0 7 z", fill: "#111111" }, m);
+
+  const pat = el("pattern", { id: "hatch45", width: "8", height: "8", patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
+  el("line", { x1: "0", y1: "0", x2: "0", y2: "8", stroke: "#888888", "stroke-width": "0.8" }, pat);
+
+  // Outer sheet border
+  el("rect", { x: 16, y: 16, width: 1668, height: 1028, rx: 14, ry: 14, fill: "#ffffff", stroke: "#111111", "stroke-width": 1.2 });
+
+  function nb(x, y, n) {
+    el("rect", { x: x - 9, y: y - 9, width: 18, height: 18, rx: 2, fill: "#ffffff", stroke: "#111111", "stroke-width": 0.9 });
+    txt(x, y, String(n), "nbox-txt");
+  }
+  function dimH(x1, x2, y, ey1, ey2, label, opts) {
+    const o = opts || {};
+    el("line", { x1, y1: ey1 + (ey1 < y ? 3 : -3), x2: x1, y2: y + (ey1 < y ? 5 : -5), class: "ext" });
+    el("line", { x1: x2, y1: ey2 + (ey2 < y ? 3 : -3), x2: x2, y2: y + (ey2 < y ? 5 : -5), class: "ext" });
+    const span = Math.abs(x2 - x1);
+    if (span < 28) {
+      el("line", { x1: x1 - 14, y1: y, x2: x1, y2: y, class: "dim", "marker-end": "url(#arr)" });
+      el("line", { x1: x2 + 14, y1: y, x2: x2, y2: y, class: "dim", "marker-end": "url(#arr)" });
+    } else {
+      el("line", { x1, y1: y, x2: x2, y2: y, class: "dim", "marker-start": "url(#arr)", "marker-end": "url(#arr)" });
+    }
+    txt((x1 + x2) / 2 + (o.dx || 0), y + (o.below ? 14 : -5) + (o.dy || 0), label, "dtext", { "text-anchor": "middle" });
+  }
+  function dimV(y1, y2, x, ex1, ex2, label, opts) {
+    const o = opts || {};
+    el("line", { x1: ex1 + (ex1 < x ? 3 : -3), y1, x2: x + (ex1 < x ? 5 : -5), y2: y1, class: "ext" });
+    el("line", { x1: ex2 + (ex2 < x ? 3 : -3), y1: y2, x2: x + (ex2 < x ? 5 : -5), y2: y2, class: "ext" });
+    el("line", { x1: x, y1, x2: x, y2, class: "dim", "marker-start": "url(#arr)", "marker-end": "url(#arr)" });
+    const midY = (y1 + y2) / 2 + (o.dy || 0);
+    if (o.side === "l") {
+      txt(x - 7, midY + 4, label, "dtext", { "text-anchor": "end" });
+    } else if (o.side === "r") {
+      txt(x + 7, midY + 4, label, "dtext", { "text-anchor": "start" });
+    } else {
+      txt(x, midY, label, "dtext", { "text-anchor": "middle", transform: `rotate(-90 ${x} ${midY})` });
+    }
+  }
+  function callout(px, py, ex, ey, label, dir) {
+    el("circle", { cx: px, cy: py, r: 2.4, fill: "#111111" });
+    const sh = dir === "l" ? ex - 22 : ex + 22;
+    el("polyline", { points: `${px},${py} ${ex},${ey} ${sh},${ey}`, class: "dim" });
+    txt(sh + (dir === "l" ? -5 : 5), ey + 3.5, label, "dtext", { "text-anchor": dir === "l" ? "end" : "start" });
+  }
+  function rad(cx, cy, r, corner, label, len) {
+    const sx = corner.includes("l") ? -1 : 1;
+    const sy = corner.includes("t") ? -1 : 1;
+    const px = cx + sx * r * 0.707;
+    const py = cy + sy * r * 0.707;
+    const ex = px + sx * len;
+    const ey = py + sy * len;
+    callout(px, py, ex, ey, label, sx < 0 ? "l" : "r");
+  }
+  function detailRef(cx, cy, r, label, lx, ly) {
+    el("circle", { cx, cy, r, fill: "none", stroke: "#111111", "stroke-width": 0.85, "stroke-dasharray": "4 3" });
+    el("line", { x1: cx + r * 0.7, y1: cy - r * 0.7, x2: lx, y2: ly, class: "dim" });
+    txt(lx + 4, ly - 3, label, "slabel", { fill: "#111111" });
+  }
+  function table(x, y, title, rows) {
+    const wCode = 48, wVar = 108, wVal = 114;
+    const W = wCode + wVar + wVal;
+    txt(x, y, title, "vtitle");
+    let cy = y + 10;
+    el("rect", { x, y: cy, width: W, height: 22, fill: "#f4f4f4", stroke: "#111111", "stroke-width": 0.9 });
+    txt(x + 6, cy + 14, "CODE", "thead");
+    txt(x + wCode + 6, cy + 14, "VARIABLE", "thead");
+    txt(x + wCode + wVar + 6, cy + 14, "VALUE / FORMULA", "thead");
+    cy += 22;
+    rows.forEach((r) => {
+      el("rect", { x, y: cy, width: W, height: 20, fill: "#ffffff", stroke: "#111111", "stroke-width": 0.55 });
+      el("line", { x1: x + wCode, y1: cy, x2: x + wCode, y2: cy + 20, stroke: "#c8c8c8", "stroke-width": 0.6 });
+      el("line", { x1: x + wCode + wVar, y1: cy, x2: x + wCode + wVar, y2: cy + 20, stroke: "#c8c8c8", "stroke-width": 0.6 });
+      txt(x + 6, cy + 13.5, r[0], "tcell", { "font-weight": 600 });
+      txt(x + wCode + 6, cy + 13.5, r[1], "tcell", { fill: "#444444" });
+      txt(x + wCode + wVar + 6, cy + 13.5, r[2], "tcell");
+      cy += 20;
+    });
+    return cy + 22;
+  }
+
+  // 1. Notes top-left
+  txt(54, 62, "GENERAL NOTES", "vtitle");
+  txt(54, 77, "REFER TO TITLE BLOCK FOR REVISION", "vsub");
+  const noteRows = [
+    [1, "OUTER SHELL BORDER B=1 AT 8% NEUTRAL INK."],
+    [2, "LEAD SLOT RESERVED FOR SQUARE STATUS / RING."],
+    [3, "TRAIL ACTION HUGS TEXT; MIN TOUCH T1=36."],
+    [4, "INNER WELL R2 DERIVED FROM R1−B−S6."],
+    [5, "SHADOW ENVELOPE COMPUTED FROM Y/BL/SP."],
+    [0, "UNPUBLISHED VIEWPORT MARGIN MARKED [TBD]."],
+  ];
+  let ny = 104;
+  noteRows.forEach(([n, s]) => {
+    if (n > 0) nb(63, ny - 3, n);
+    txt(80, ny, s, "slabel", { fill: "#222222" });
+    ny += 22;
+  });
+
+  // 2. Shadow envelope (under notes)
+  txt(54, 272, "SHADOW ENVELOPE", "vtitle");
+  txt(54, 287, "SCALE 0.7:1 · E1=BL+SP−Y · E2=BL+SP · E3=BL+SP+Y", "vsub");
+  const shX = 112, shY = 326, shW = 240, shH = 128;
+  el("rect", { x: shX - 18, y: shY - 12, width: shW + 36, height: shH + 34, rx: 22, class: "env" });
+  el("rect", { x: shX, y: shY + 6, width: shW, height: shH, rx: 14, fill: "url(#hatch45)", class: "hatch-shape" });
+  el("rect", { x: shX, y: shY, width: shW, height: shH, rx: 14, class: "obj" });
+  txt(shX + shW / 2, shY + shH / 2 + 3, "FOOTPRINT (REF)", "slabel", { "text-anchor": "middle" });
+  dimV(shY - 12, shY, shX + shW + 26, shX + shW, shX + shW, "E1=12", { side: "r" });
+  dimV(shY + shH, shY + shH + 22, shX + shW + 26, shX + shW, shX + shW, "E3=20", { side: "r" });
+  dimH(shX - 18, shX, shY + shH + 40, shY + shH + 22, shY + shH, "E2=16", { below: true });
+
+  // 3. Plan view (top-center)
+  const px = 540, py = 140, pw = 560, ph = 290;
+  txt(px, 62, "PLAN VIEW — PRIMARY CARD", "vtitle");
+  txt(px, 77, "SCALE 1:1 · WIDTH FLEX W=220–560", "vsub");
+
+  // Centerlines
+  el("line", { x1: px + pw / 2, y1: py - 24, x2: px + pw / 2, y2: py + ph + 28, class: "cl" });
+  el("line", { x1: px - 24, y1: py + ph / 2, x2: px + pw + 24, y2: py + ph / 2, class: "cl" });
+
+  // Card outer + inner inset
+  el("rect", { x: px, y: py, width: pw, height: ph, rx: 16, class: "obj" });
+  nb(px + 12, py + 12, 1);
+
+  // Header region (H1 = 72)
+  const hx = px + 20, hy = py + 20, hw = pw - 40;
+  el("line", { x1: px, y1: py + 72, x2: px + pw, y2: py + 72, class: "reg" });
+  // Lead box with X (Z1 = 32)
+  el("rect", { x: hx, y: hy, width: 32, height: 32, rx: 16, class: "slot" });
+  el("line", { x1: hx + 7, y1: hy + 7, x2: hx + 25, y2: hy + 25, stroke: "#444444", "stroke-width": 0.9 });
+  el("line", { x1: hx + 25, y1: hy + 7, x2: hx + 7, y2: hy + 25, stroke: "#444444", "stroke-width": 0.9 });
+  nb(hx + 4, hy + 42, 2);
+
+  // Title slot FLEX
+  el("rect", { x: hx + 44, y: hy, width: 332, height: 32, rx: 6, class: "slot" });
+  txt(hx + 56, hy + 19, "TITLE SLOT · FLEX", "slabel");
+
+  // Trail action HUG
+  el("rect", { x: hx + 392, y: hy, width: 128, height: 32, rx: 8, class: "hug" });
+  txt(hx + 456, hy + 19, "TRAIL · HUG", "slabel", { "text-anchor": "middle", fill: "#111111" });
+  nb(hx + 508, hy + 42, 3);
+
+  // Body well (inset S6 = 4, R2 = 11)
+  const bx = px + 20, by = py + 88, bw = pw - 40, bh = 132;
+  el("rect", { x: bx, y: by, width: bw, height: bh, rx: 11, class: "inset" });
+  nb(bx + 14, by + 16, 4);
+  el("rect", { x: bx + 16, y: by + 16, width: bw - 32, height: 26, rx: 4, class: "slot" });
+  txt(bx + 26, by + 32, "KICKER / LABEL SLOT · FILL", "slabel");
+  el("rect", { x: bx + 16, y: by + 54, width: 280, height: 36, rx: 4, class: "slot" });
+  txt(bx + 26, by + 75, "VALUE SLOT · TABULAR", "slabel");
+  el("rect", { x: bx + 16, y: by + 100, width: bw - 32, height: 18, rx: 4, class: "slot" });
+  txt(bx + 26, by + 112, "META SLOT · FLEX · WRAPS", "slabel");
+
+  // Footer region (H2 = 40)
+  el("line", { x1: px, y1: py + ph - 56, x2: px + pw, y2: py + ph - 56, class: "reg" });
+  el("rect", { x: px + 20, y: py + ph - 44, width: 180, height: 28, rx: 8, class: "slot" });
+  txt(px + 30, py + ph - 26, "STATUS · HUG", "slabel");
+  el("rect", { x: px + pw - 140, y: py + ph - 44, width: 120, height: 28, rx: 8, class: "hug" });
+  txt(px + pw - 80, py + ph - 26, "ACTION · HUG", "slabel", { "text-anchor": "middle", fill: "#111111" });
+
+  // Plan dimensions
+  dimH(px, px + pw, py - 34, py, py, "W = 220–560 (FLEX)");
+  dimH(px, hx, py + ph + 32, py + ph, hy + 32, "S1=20", { below: true, dx: -16 });
+  dimH(hx, hx + 32, py + ph + 56, hy + 32, hy + 32, "Z1=32", { below: true });
+  dimH(hx + 32, hx + 44, py + ph + 32, hy + 32, hy + 32, "S5=12", { below: true, dx: 18 });
+  dimH(hx + 44, hx + 376, py + ph + 56, hy + 32, hy + 32, "FLEX", { below: true });
+  dimH(hx + 376, hx + 392, py + ph + 32, hy + 32, hy + 32, "S4=8*", { below: true, dx: 0 });
+  dimH(hx + 392, hx + 520, py + ph + 56, hy + 32, hy + 32, "HUG", { below: true });
+
+  dimV(py, py + 72, px - 42, px, px, "H1=72", { side: "l" });
+  dimV(py + 72, py + ph - 56, px - 42, px, px, "HUG", { side: "l" });
+  dimV(py + ph - 56, py + ph, px - 42, px, px, "H2=56", { side: "l" });
+  dimV(py, py + ph, px - 94, px, px, "REF 290", { side: "l" });
+
+  dimV(py, hy, px + pw + 34, px + pw, hx + 520, "S1=20", { side: "r" });
+  dimV(hy, hy + 32, px + pw + 34, hx + 520, hx + 520, "H3=32", { side: "r" });
+  dimV(hy + 32, by, px + pw + 34, hx + 520, bx + bw, "S3=16", { side: "r" });
+  dimV(by, by + bh, px + pw + 34, bx + bw, bx + bw, "WELL 132", { side: "r" });
+  dimV(by + bh, py + ph, px + pw + 34, bx + bw, px + pw, "S1+H2", { side: "r" });
+
+  rad(px + 16, py + 16, 16, "tl", "R1=16", 26);
+  detailRef(px + 20, py + ph - 20, 34, "DETAIL A · NESTED CORNER", px + 70, py + ph + 16);
+  detailRef(hx + 456, hy + 16, 26, "DETAIL B · ACTION", hx + 492, hy - 32);
+
+  // 4. Exploded axonometric layer stack (bottom-left)
+  txt(54, 540, "EXPLODED LAYER STACK", "vtitle");
+  txt(54, 555, "AXONOMETRIC · MATRIX(.94, .17, −.34, .47)", "vsub");
+  const layers = [
+    { z: 0, label: "L0 · VIEWPORT [TBD]", cls: "reg", fill: "#fafafa" },
+    { z: 42, label: "L1 · SHADOW (E1–E3)", cls: "env", fill: "url(#hatch45)" },
+    { z: 86, label: "L2 · CONTAINER (B=1, R1=16)", cls: "obj", fill: "#ffffff" },
+    { z: 128, label: "L3 · INSET WELL (R2=11)", cls: "inset", fill: "#f4f4f4" },
+    { z: 170, label: "L4 · SLOTS & CONTROLS", cls: "hug", fill: "#e6e6e6" },
+  ];
+  const baseTx = 210, baseTy = 815, sc = 0.62;
+  layers.forEach((L) => {
+    const g = el("g", { transform: `matrix(${0.94 * sc} ${0.17 * sc} ${-0.34 * sc} ${0.47 * sc} ${baseTx} ${baseTy - L.z})` });
+    const r = el("rect", { x: 0, y: 0, width: 320, height: 170, rx: 16, class: L.cls, style: `vector-effect: non-scaling-stroke; fill: ${L.fill};` }, g);
+    if (L.z === 170) {
+      el("rect", { x: 20, y: 20, width: 170, height: 34, rx: 6, fill: "#ffffff", stroke: "#111111", "stroke-width": 0.9, style: "vector-effect: non-scaling-stroke;" }, g);
+      el("rect", { x: 210, y: 20, width: 90, height: 34, rx: 8, fill: "#d8d8d8", stroke: "#111111", "stroke-width": 0.9, style: "vector-effect: non-scaling-stroke;" }, g);
+      el("rect", { x: 20, y: 74, width: 280, height: 74, rx: 10, fill: "#ffffff", stroke: "#444444", "stroke-dasharray": "4 3", "stroke-width": 0.85, style: "vector-effect: non-scaling-stroke;" }, g);
+    }
+    const ly = baseTy - L.z + 32;
+    el("line", { x1: 165, y1: ly, x2: baseTx - 6, y2: ly, class: "dim" });
+    txt(160, ly + 3.5, L.label, "slabel", { "text-anchor": "end", fill: "#111111" });
+    void r;
+  });
+
+  // 5. Detail A: Nested corner (bottom-center)
+  txt(540, 610, "DETAIL A — NESTED CORNER", "vtitle");
+  txt(540, 625, "SCALE 4:1 · R2 = R1 − B − S6 = 11", "vsub");
+  const dcX = 690, dcY = 790;
+  // Shared center crosshair
+  el("line", { x1: dcX - 24, y1: dcY, x2: dcX + 24, y2: dcY, class: "cl" });
+  el("line", { x1: dcX, y1: dcY - 24, x2: dcX, y2: dcY + 24, class: "cl" });
+  // Outer arc R1=16*4=64, border 4, gap S6=16, inner R2=11*4=44
+  el("path", { d: `M ${dcX - 64} ${dcY} A 64 64 0 0 1 ${dcX} ${dcY - 64} L ${dcX + 110} ${dcY - 64} L ${dcX + 110} ${dcY + 60} L ${dcX - 64} ${dcY + 60} Z`, class: "obj" });
+  el("path", { d: `M ${dcX - 60} ${dcY} A 60 60 0 0 1 ${dcX} ${dcY - 60} L ${dcX + 110} ${dcY - 60}`, fill: "none", stroke: "#444444", "stroke-width": 0.9 });
+  el("path", { d: `M ${dcX - 44} ${dcY} A 44 44 0 0 1 ${dcX} ${dcY - 44} L ${dcX + 110} ${dcY - 44} L ${dcX + 110} ${dcY + 60} L ${dcX - 44} ${dcY + 60} Z`, class: "inset" });
+  callout(dcX - 45, dcY - 45, dcX - 96, dcY - 94, "R1 = 16", "l");
+  callout(dcX - 31, dcY - 31, dcX - 96, dcY - 58, "R2 = 11", "l");
+  dimH(dcX - 64, dcX - 44, dcY + 84, dcY + 60, dcY + 60, "B+S6 = 5", { below: true });
+  el("circle", { cx: dcX, cy: dcY, r: 2.2, fill: "#111111" });
+  txt(dcX + 8, dcY + 14, "SHARED CENTER", "slabel");
+
+  // 6. Detail B: Radius specs & Action button
+  txt(860, 610, "DETAIL B — RADII & ACTION", "vtitle");
+  txt(860, 625, "SCALE 2.5:1 · QUARTER-ARC PROFILES", "vsub");
+  const radii = [
+    { r: 40, label: "R1=16", sub: "CARD" },
+    { r: 28, label: "R2=11", sub: "INNER" },
+    { r: 20, label: "R3=8", sub: "BUTTON" },
+    { r: 40, label: "R4=H3/2", sub: "PILL" },
+  ];
+  radii.forEach((it, idx) => {
+    const rx = 890 + idx * 96, ry = 720;
+    el("path", { d: `M ${rx} ${ry + it.r} L ${rx} ${ry} L ${rx + it.r} ${ry}`, fill: "none", stroke: "#c8c8c8", "stroke-width": 0.7 });
+    el("path", { d: `M ${rx} ${ry + it.r} A ${it.r} ${it.r} 0 0 1 ${rx + it.r} ${ry}`, fill: "none", stroke: "#111111", "stroke-width": 1.6 });
+    txt(rx, ry + 64, it.label, "dtext");
+    txt(rx, ry + 80, it.sub, "slabel");
+  });
+
+  // Action button side-by-side states
+  const ax = 890, ay = 860;
+  ["REST", "FOCUS", "DISABLED"].forEach((st, idx) => {
+    const x = ax + idx * 130;
+    if (st === "FOCUS") el("rect", { x: x - 4, y: ay - 4, width: 112, height: 40, rx: 11, fill: "none", stroke: "#111111", "stroke-width": 1.1, "stroke-dasharray": "3 2" });
+    el("rect", { x, y: ay, width: 104, height: 32, rx: 8, fill: st === "DISABLED" ? "#f4f4f4" : "#e6e6e6", stroke: st === "DISABLED" ? "#777777" : "#111111", "stroke-width": 1.2 });
+    txt(x + 52, ay + 19.5, st, "slabel", { "text-anchor": "middle", fill: st === "DISABLED" ? "#777777" : "#111111" });
+  });
+  dimV(ay, ay + 32, ax - 18, ax, ax, "H3=32", { side: "l" });
+  dimV(ay - 2, ay + 34, ax + 378, ax + 364, ax + 364, "T1=36", { side: "r" });
+
+  // 7. Right column: Variable tables
+  let ty = 62;
+  ty = table(1364, ty, "SPACING", [
+    ["S1", "card-pad", "20"],
+    ["S2", "inner-pad", "16"],
+    ["S3", "stack-gap", "16"],
+    ["S4", "min-gap", "8 (flex↔hug)"],
+    ["S5", "lead-gap", "12"],
+    ["S6", "inner-inset", "4"],
+  ]);
+  ty = table(1364, ty, "SIZE & TOUCH", [
+    ["W", "card-w", "220–560 (flex)"],
+    ["B", "border-w", "1"],
+    ["H1", "header-min", "2·S1+H3 = 72"],
+    ["H2", "footer-h", "56"],
+    ["H3", "action-h", "32"],
+    ["Z1", "lead-size", "32"],
+    ["I1", "icon-size", "16"],
+    ["T1", "touch-min", "36"],
+  ]);
+  ty = table(1364, ty, "RADIUS", [
+    ["R1", "r-outer", "16"],
+    ["R2", "r-inner", "R1−B−S6 = 11"],
+    ["R3", "r-control", "8"],
+    ["R4", "r-pill", "H3 ÷ 2 = 16"],
+  ]);
+  ty = table(1364, ty, "SHADOW & ENVELOPE", [
+    ["Y", "offset-y", "4"],
+    ["BL", "blur", "16"],
+    ["SP", "spread", "0"],
+    ["E1", "env-top", "BL+SP−Y = 12"],
+    ["E2", "env-side", "BL+SP = 16"],
+    ["E3", "env-bot", "BL+SP+Y = 20"],
+  ]);
+  table(1364, ty, "VIEWPORT", [
+    ["V1", "vp-margin", "[TBD]"],
+    ["MH", "max-height", "100vh − 2·V1"],
+  ]);
+
+  // Footer link inside sheet (subtle)
+  txt(54, 1018, "MONOCHROME REFERENCE · ZERO COLOR TOKENS · SLOTS ARE PLACEHOLDERS", "vsub");
+  txt(1634, 1018, "UI-CARD-001 · REV A", "vsub", { "text-anchor": "end" });
+})();
+</script>
+</body>
+</html>

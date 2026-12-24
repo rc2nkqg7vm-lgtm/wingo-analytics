@@ -13,6 +13,7 @@ export default defineConfig({
 				"/",
 				"/admin*",
 				"/watchlist*",
+				"/specs/*",
 				"/api/*",
 				"/internal/*",
 				"/docs*",

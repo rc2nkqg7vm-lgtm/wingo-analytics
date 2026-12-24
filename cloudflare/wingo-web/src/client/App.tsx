@@ -5,6 +5,7 @@ import { LiveCommandHome, type PublicLivePayload, type SessionState } from "./co
 import { StatisticalResearch } from "./components/StatisticalResearch.tsx";
 
 const AdminConsole = lazy(() => import("./admin.tsx"));
+const ObservatoryLab = lazy(() => import("./components/lab/ObservatoryLab.tsx"));
 
 const LIVE_CACHE_KEY = "wingo:last_live_v1";
 
@@ -93,7 +94,7 @@ export function App() {
 		isAdmin: false,
 		isPrivileged: false,
 	});
-	const [tab, setTab] = useState<"home" | "research" | "watchlist" | "admin">(() =>
+	const [tab, setTab] = useState<"home" | "research" | "lab" | "watchlist" | "admin">(() =>
 		window.location.pathname.startsWith("/admin") ? "admin" : "home",
 	);
 	const [email, setEmail] = useState("");
@@ -470,6 +471,14 @@ export function App() {
 					</button>
 					<button
 						type="button"
+						className={`wg-btn ${tab === "lab" ? "wg-btn-primary" : ""}`}
+						aria-current={tab === "lab" ? "page" : undefined}
+						onClick={() => setTab("lab")}
+					>
+						Observatory Lab
+					</button>
+					<button
+						type="button"
 						className={`wg-btn ${tab === "watchlist" ? "wg-btn-primary" : ""}`}
 						aria-current={tab === "watchlist" ? "page" : undefined}
 						onClick={() => setTab("watchlist")}
@@ -505,6 +514,12 @@ export function App() {
 			)}
 
 			{tab === "research" && <StatisticalResearch live={live} session={session} />}
+
+			{tab === "lab" && (
+				<Suspense fallback={<div className="wg-card" style={{ marginTop: 20 }}>Loading Observatory Lab...</div>}>
+					<ObservatoryLab live={live} />
+				</Suspense>
+			)}
 
 			{tab === "watchlist" && (
 				<section className="wg-card" style={{ marginTop: 18 }}>
