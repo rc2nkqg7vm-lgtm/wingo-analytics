@@ -234,15 +234,12 @@ body {
 	background: rgba(255, 255, 255, 0.72);
 }
 
-.wg-nav .wg-btn-primary {
+.wg-nav .wg-btn-primary,
+.wg-nav .wg-btn-primary:hover:not(:disabled) {
 	background: var(--wg-surface);
 	color: var(--wg-text);
 	border: 1px solid var(--wg-border);
 	box-shadow: 0 1px 2px rgba(17, 24, 39, 0.06);
-}
-
-.wg-nav .wg-btn-primary:hover {
-	background: var(--wg-surface);
 }
 
 .wg-subnav {
@@ -266,9 +263,11 @@ body {
 	box-shadow: none;
 }
 
-.wg-subnav .wg-btn-primary {
+.wg-subnav .wg-btn-primary,
+.wg-subnav .wg-btn-primary:hover:not(:disabled) {
 	background: var(--wg-surface);
 	color: var(--wg-text);
+	border-color: var(--wg-border);
 	box-shadow: 0 1px 3px rgba(17, 24, 39, 0.08);
 }
 
@@ -854,7 +853,7 @@ body {
 		padding: 12px 12px 40px;
 	}
 	.wg-header {
-		top: 8px;
+		position: static;
 		padding: 12px 16px;
 		border-radius: 12px;
 	}

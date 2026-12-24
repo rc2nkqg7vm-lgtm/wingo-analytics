@@ -164,7 +164,9 @@ export function StatisticalResearch({
 					<div className="wg-card">
 						<div className="wg-kicker">Shannon Entropy</div>
 						<div className="wg-metric">{audit.shannonEntropyBits} bits</div>
-						<p className="wg-sub">{audit.entropyPct}% of max {audit.maxEntropyBits} bits</p>
+						<p className="wg-sub">
+							{audit.entropyPct}% of max {Number(audit.maxEntropyBits).toFixed(2)} bits
+						</p>
 					</div>
 				</section>
 			)}
